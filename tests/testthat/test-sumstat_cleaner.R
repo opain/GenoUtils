@@ -233,6 +233,43 @@ test_that("format_header functions correctly with no errors or warnings", {
   expect_equal(names(formatted_data), expected_colnames)
 })
 
+test_that("head_interp retains a CHR column whose values carry a 'chr' prefix", {
+  # Chromosome values like 'chr1' must not cause CHR to be dropped as non-numeric
+  mock_data <- data.table(
+    SNP = c("rs1", "rs2"),
+    A1 = c("A", "G"),
+    A2 = c("T", "C"),
+    BETA = c(0.5, -0.3),
+    P = c(0.001, 0.05),
+    N = c(1000, 2000),
+    CHR = c("chr1", "chr22"),
+    BP = c(12345, 12346)
+  )
+
+  header_info <- head_interp(mock_data)
+
+  expected_interpreted <- c("A1","A2","BETA","BP","CHR","N","P","SNP")
+  expect_equal(header_info$Interpreted, expected_interpreted)
+})
+
+test_that("format_header strips a 'chr' prefix from chromosome values", {
+  mock_data <- data.table(
+    SNP = c("rs1", "rs2"),
+    A1 = c("A", "G"),
+    A2 = c("T", "C"),
+    BETA = c(0.5, -0.3),
+    P = c(0.001, 0.05),
+    N = c(1000, 2000),
+    CHR = c("chr1", "chr22"),
+    BP = c(12345, 12346)
+  )
+
+  formatted_data <- format_header(mock_data)
+
+  expect_true("CHR" %in% names(formatted_data))
+  expect_equal(formatted_data$CHR, c("1", "22"))
+})
+
 #########
 # sumstat_cleaner.R
 #########

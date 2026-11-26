@@ -37,6 +37,9 @@ head_interp<-function(sub_ss){
   for(j in seq_along(int_header)){
     if(!is.na(int_header[j]) && int_header[j] %in% numeric_fields){
       col_vals <- sub_ss_comp[[sub_header_comp[j]]]
+      if(int_header[j] == 'CHR'){
+        col_vals <- sub('^chr', '', col_vals, ignore.case = TRUE)
+      }
       numeric_vals <- suppressWarnings(as.numeric(as.character(col_vals)))
       if(all(is.na(numeric_vals))){
         non_numeric_cols <- c(non_numeric_cols, sub_header_comp[j])
@@ -182,6 +185,11 @@ format_header<-function(sumstats, log_file = NULL){
 
   # Update sumstat header
   setnames(sumstats, names(sumstats), header_interpretation$Interpreted[as.logical(header_interpretation$Keep)])
+
+  # Strip any leading 'chr' prefix from chromosome values (e.g. chr1 -> 1)
+  if('CHR' %in% names(sumstats)){
+    sumstats[, CHR := sub('^chr', '', as.character(CHR), ignore.case = TRUE)]
+  }
 
   # Check whether SNP contains RSIDs or is CHR:BP:A1:A2
   if('SNP' %in% names(sumstats)){
