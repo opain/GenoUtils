@@ -311,6 +311,21 @@ if(file.exists(paste0(opt$output,'.removed.gz'))){
 fwrite(gd_out, paste0(opt$output,'.removed.gz'), sep='\t', na='NA', quote=F)
 log_add(log_file = log_file, message = paste0(nrow(gd_out), ' removed variants with P < ', opt$removed_p_thresh, ' written to ', opt$output, '.removed.gz.'))
 
+# (B2) Per-variant RETAINED file in the user's build, limited to P < removed_p_thresh to stay small
+# (symmetric with the removed file above). The cleaned sumstats have their BP remapped to GRCh37 by
+# ref_harmonise, whereas the removed file is in the user's input build; emitting the retained variants'
+# original (user-build) coordinates here lets the lost-signal check compare removed vs retained on a
+# single, common build. Built from the same gd_orig snapshot keyed on the final surviving GD_ROWIDs.
+gd_retained_full <- gd_orig[GD_ROWID %in% GWAS$GD_ROWID]
+gd_ret_cols <- intersect(c('SNP','CHR','BP','P'), names(gd_retained_full))
+gd_ret <- gd_retained_full[!is.na(P) & P < opt$removed_p_thresh, gd_ret_cols, with = FALSE]
+if(nrow(gd_ret) > 0) gd_ret <- gd_ret[order(P)]
+if(file.exists(paste0(opt$output,'.retained.gz'))){
+  system(paste0('rm ',opt$output,'.retained.gz'))
+}
+fwrite(gd_ret, paste0(opt$output,'.retained.gz'), sep='\t', na='NA', quote=F)
+log_add(log_file = log_file, message = paste0(nrow(gd_ret), ' retained variants with P < ', opt$removed_p_thresh, ' written to ', opt$output, '.retained.gz.'))
+
 # (B3) Raw-input thinned Manhattan data (from the RAW input, not restricted to the reference),
 # stored as data so the web app can plot it. Keep all P < 1e-3 plus a random subsample of the
 # rest; flag removed variants and carry their reason. Only when CHR/BP are available.
