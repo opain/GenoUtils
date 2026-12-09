@@ -671,7 +671,137 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
     log_add(log_file = log_file, message = paste0('No variants were flipped, indicating GWAS and reference are consistently on the same strand.'))
   }
 
+  # Genome-wide strand-flip counts among matched non-ambiguous variants, for
+  # resolve_ambig_strand(). Attached as an attribute so the return value is unchanged.
+  attr(targ_matched, 'strand_flip') <- list(
+    n_flipped = sum(flip_logical_all),
+    n_nonambig_matched = sum(!(targ_matched$IUPAC %in% c('S','W'))))
+
   return(targ_matched)
+}
+
+#' Resolve the Strand of Strand-Ambiguous (A/T, C/G) Variants
+#'
+#' Strand-ambiguous variants match the reference whichever strand they are reported on, so
+#' \code{ref_harmonise} keeps them as reported. This function uses the strand of the
+#' non-ambiguous variants to decide whether that is safe. If at most \code{flip_max} of matched
+#' non-ambiguous variants needed a strand flip, the GWAS is on the reference (forward) strand and
+#' ambiguous variants are kept as reported. If at least \code{1 - flip_max} needed a flip, the GWAS
+#' is on the reverse strand and ambiguous alleles are complemented. Otherwise the strand is
+#' inconsistent: if a directional (unfolded) FREQ column is available, each ambiguous variant with
+#' reported and reference MAF <= \code{maf_max} is oriented by whether its reported and reference
+#' frequencies fall on the same side of 0.5; the rest cannot be resolved.
+#'
+#' Call after \code{ref_harmonise} and before \code{discord_maf}, so that \code{discord_maf} compares
+#' frequencies of the resolved alleles.
+#'
+#' @param targ A data.table returned by \code{ref_harmonise} (columns A1, A2, IUPAC, REF.FREQ, optionally FREQ).
+#' @param n_flipped Number of matched non-ambiguous variants that required a strand flip.
+#' @param n_nonambig_matched Number of matched non-ambiguous variants.
+#' @param flip_max Maximum strand-flip fraction for the strand to be called consistent.
+#' @param maf_max Maximum reported and reference MAF for frequency-based resolution.
+#' @param fold_tol A FREQ column with at most this fraction of values > 0.5 is treated as folded (MAF).
+#' @param log_file An optional path to a log file where messages will be recorded.
+#'
+#' @return \code{targ} with a logical column AMBIG_STRAND_OK (TRUE for non-ambiguous variants, and for
+#'   ambiguous variants whose strand was established) and attribute 'strand_check', a list summarising
+#'   the call.
+#' @export
+#'
+#' @import data.table
+resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0.01, maf_max = 0.4, fold_tol = 0.05, log_file = NULL){
+  if (is.data.frame(targ)) {
+    targ <- data.table::as.data.table(targ)
+  }
+  if(!any(names(targ) == 'IUPAC')){
+    targ$IUPAC <- snp_iupac(targ$A1, targ$A2)
+  }
+
+  ambig <- targ$IUPAC %in% c('S','W')
+  frac <- if(n_nonambig_matched > 0) n_flipped / n_nonambig_matched else NA_real_
+  call <- if(is.na(frac)) 'inconsistent' else if(frac <= flip_max) 'forward' else if(frac >= 1 - flip_max) 'reverse' else 'inconsistent'
+
+  ok <- rep(TRUE, nrow(targ))
+  comp <- rep(FALSE, nrow(targ))
+  freq_resolution <- NA_character_
+  n_kept <- n_flipped_freq <- n_maf_high <- n_no_freq <- 0L
+
+  if(call == 'reverse'){
+    comp <- ambig
+  }
+
+  if(call == 'inconsistent'){
+    has_freq <- any(names(targ) == 'FREQ') && any(!is.na(targ$FREQ))
+    folded <- has_freq && mean(targ$FREQ[!is.na(targ$FREQ)] > 0.5 + 1e-4) <= fold_tol
+    if(!has_freq || folded){
+      freq_resolution <- if(!has_freq) 'no_freq' else 'folded'
+      ok[ambig] <- FALSE
+      n_no_freq <- sum(ambig)
+    } else {
+      freq_resolution <- 'used'
+      f <- targ$FREQ
+      r <- targ$REF.FREQ
+      no_freq <- ambig & (is.na(f) | is.na(r))
+      low_maf <- !no_freq & pmin(f, 1 - f) <= maf_max & pmin(r, 1 - r) <= maf_max
+      low_maf[is.na(low_maf)] <- FALSE
+      eligible <- ambig & !no_freq & low_maf
+      opposite <- eligible & ((f > 0.5) != (r > 0.5))
+      opposite[is.na(opposite)] <- FALSE
+      comp <- opposite
+      ok[ambig & !eligible] <- FALSE
+      n_no_freq <- sum(no_freq)
+      n_maf_high <- sum(ambig & !no_freq & !low_maf)
+      n_flipped_freq <- sum(opposite)
+      n_kept <- sum(eligible & !opposite)
+    }
+  }
+
+  # Complementing the alleles of an A/T or C/G variant swaps which allele matches the
+  # reference A1, so REF.FREQ (aligned to A1) becomes 1 - REF.FREQ. BETA and FREQ describe the
+  # same physical allele and are unchanged.
+  if(any(comp)){
+    targ$A1[comp] <- snp_allele_comp(targ$A1[comp])
+    targ$A2[comp] <- snp_allele_comp(targ$A2[comp])
+    targ$REF.FREQ[comp] <- 1 - targ$REF.FREQ[comp]
+  }
+  targ$AMBIG_STRAND_OK <- ok
+
+  summary <- list(
+    n_flipped = n_flipped,
+    n_nonambig_matched = n_nonambig_matched,
+    frac = frac,
+    call = call,
+    flip_max = flip_max,
+    maf_max = maf_max,
+    n_ambig = sum(ambig),
+    n_ambig_strand_ok = sum(ambig & ok),
+    n_ambig_complemented = sum(comp),
+    freq_resolution = freq_resolution,
+    n_freq_kept = n_kept,
+    n_freq_flipped = n_flipped_freq,
+    n_freq_maf_high = n_maf_high,
+    n_freq_unavailable = n_no_freq)
+
+  log_add(log_file = log_file, message = sprintf(
+    'Strand check: %d of %d matched non-ambiguous variants required a strand flip (%s) -> %s.',
+    n_flipped, n_nonambig_matched, ifelse(is.na(frac), 'NA', sprintf('%.3f%%', 100 * frac)), call))
+  if(call == 'forward'){
+    log_add(log_file = log_file, message = paste0('GWAS is on the reference strand: ', sum(ambig), ' ambiguous variants retained as reported.'))
+  } else if(call == 'reverse'){
+    log_add(log_file = log_file, message = paste0('GWAS is on the reverse strand: alleles of ', sum(comp), ' ambiguous variants were complemented.'))
+  } else if(freq_resolution == 'used'){
+    log_add(log_file = log_file, message = paste0(
+      'WARNING: GWAS strand is inconsistent. Ambiguous variants were resolved using reported allele frequency: ',
+      n_kept, ' kept as reported, ', n_flipped_freq, ' complemented, ', n_maf_high,
+      ' unresolved (MAF > ', maf_max, '), ', n_no_freq, ' unresolved (frequency missing).'))
+  } else {
+    log_add(log_file = log_file, message = paste0(
+      'WARNING: GWAS strand is inconsistent and ', ifelse(freq_resolution == 'folded', 'the reported frequency is folded (MAF)', 'no allele frequency is reported'),
+      ', so the strand of ', sum(ambig), ' ambiguous variants could not be established.'))
+  }
+
+  attr(targ, 'strand_check') <- summary
+  return(targ)
 }
 
 #' Filter Variants Based on INFO Score Threshold
