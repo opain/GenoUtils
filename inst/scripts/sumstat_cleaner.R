@@ -31,7 +31,13 @@ option_list = list(
   make_option("--removed_p_thresh", action="store", default=1e-5, type='numeric',
               help="Only variants removed during QC with P below this threshold are written to <output>.removed.gz, to keep the file small [optional]"),
   make_option("--manhattan_raw_subsample", action="store", default=20000, type='numeric',
-              help="Number of non-significant (P >= 1e-3) raw-input variants to retain (random subsample) in the raw Manhattan data, in addition to all P < 1e-3 variants [optional]")
+              help="Number of non-significant (P >= 1e-3) raw-input variants to retain (random subsample) in the raw Manhattan data, in addition to all P < 1e-3 variants [optional]"),
+  make_option("--ambig_strand_resolve", action="store", default=FALSE, type='logical',
+              help="Establish the strand of strand-ambiguous (A/T, C/G) variants from the non-ambiguous variants (and, if the strand is inconsistent, reported allele frequency). Adds an AMBIG_STRAND_OK column to the cleaned sumstats and writes <output>.strand_check.json [optional]"),
+  make_option("--strand_flip_max", action="store", default=0.01, type='numeric',
+              help="With --ambig_strand_resolve: maximum fraction of strand-flipped non-ambiguous variants for the strand to be called consistent [optional]"),
+  make_option("--ambig_maf_max", action="store", default=0.4, type='numeric',
+              help="With --ambig_strand_resolve: maximum MAF for frequency-based strand resolution of ambiguous variants [optional]")
 )
 
 opt = parse_args(OptionParser(option_list=option_list))
@@ -178,6 +184,19 @@ if(length(gd_dropped) > 0){
 }
 
 #####
+# Establish the strand of ambiguous variants (optional)
+#####
+# Must run before discord_maf, so frequencies are compared for the resolved alleles.
+
+strand_check <- NULL
+if(isTRUE(opt$ambig_strand_resolve)){
+  sf <- attr(GWAS, 'strand_flip')
+  GWAS <- resolve_ambig_strand(targ = GWAS, n_flipped = sf$n_flipped, n_nonambig_matched = sf$n_nonambig_matched,
+                               flip_max = opt$strand_flip_max, maf_max = opt$ambig_maf_max, log_file = log_file)
+  strand_check <- attr(GWAS, 'strand_check')
+}
+
+#####
 # Remove SNPs with INFO < opt$info
 #####
 
@@ -259,7 +278,7 @@ gd_record(gd_ids0, GWAS$GD_ROWID, 'n_outlier')
 GWAS <- insert_beta(targ = GWAS, log_file = log_file)
 
 # Remove OR and Z columns if present (GD_ROWID retained here, dropped just before writing)
-GWAS<-GWAS[, names(GWAS) %in% c('CHR','BP','SNP','A1','A2','BETA','SE','FREQ','REF.FREQ','N','INFO','P','GD_ROWID'), with=F]
+GWAS<-GWAS[, names(GWAS) %in% c('CHR','BP','SNP','A1','A2','BETA','SE','FREQ','REF.FREQ','N','INFO','P','GD_ROWID','AMBIG_STRAND_OK'), with=F]
 
 #####
 # Check for genomic control
@@ -311,6 +330,21 @@ if(file.exists(paste0(opt$output,'.removed.gz'))){
 fwrite(gd_out, paste0(opt$output,'.removed.gz'), sep='\t', na='NA', quote=F)
 log_add(log_file = log_file, message = paste0(nrow(gd_out), ' removed variants with P < ', opt$removed_p_thresh, ' written to ', opt$output, '.removed.gz.'))
 
+# (B2) Per-variant RETAINED file in the user's build, limited to P < removed_p_thresh to stay small
+# (symmetric with the removed file above). The cleaned sumstats have their BP remapped to GRCh37 by
+# ref_harmonise, whereas the removed file is in the user's input build; emitting the retained variants'
+# original (user-build) coordinates here lets the lost-signal check compare removed vs retained on a
+# single, common build. Built from the same gd_orig snapshot keyed on the final surviving GD_ROWIDs.
+gd_retained_full <- gd_orig[GD_ROWID %in% GWAS$GD_ROWID]
+gd_ret_cols <- intersect(c('SNP','CHR','BP','P'), names(gd_retained_full))
+gd_ret <- gd_retained_full[!is.na(P) & P < opt$removed_p_thresh, gd_ret_cols, with = FALSE]
+if(nrow(gd_ret) > 0) gd_ret <- gd_ret[order(P)]
+if(file.exists(paste0(opt$output,'.retained.gz'))){
+  system(paste0('rm ',opt$output,'.retained.gz'))
+}
+fwrite(gd_ret, paste0(opt$output,'.retained.gz'), sep='\t', na='NA', quote=F)
+log_add(log_file = log_file, message = paste0(nrow(gd_ret), ' retained variants with P < ', opt$removed_p_thresh, ' written to ', opt$output, '.retained.gz.'))
+
 # (B3) Raw-input thinned Manhattan data (from the RAW input, not restricted to the reference),
 # stored as data so the web app can plot it. Keep all P < 1e-3 plus a random subsample of the
 # rest; flag removed variants and carry their reason. Only when CHR/BP are available.
@@ -348,6 +382,21 @@ if(file.exists(paste0(opt$output,'.gz'))){
 }
 
 fwrite(GWAS, paste0(opt$output,'.gz'), sep='\t', na='NA', quote=F)
+
+# Strand-check summary (with --ambig_strand_resolve), including the ambiguous variants that
+# survived the remaining QC steps.
+if(!is.null(strand_check)){
+  gwas_ambig <- snp_iupac(GWAS$A1, GWAS$A2) %in% c('S','W')
+  strand_check$n_ambig_cleaned <- sum(gwas_ambig)
+  strand_check$n_ambig_cleaned_strand_ok <- sum(gwas_ambig & GWAS$AMBIG_STRAND_OK)
+  sc_json <- paste0('{\n', paste0(vapply(names(strand_check), function(k){
+    v <- strand_check[[k]]
+    v <- if(is.null(v) || length(v) == 0 || is.na(v)) 'null' else if(is.character(v)) paste0('"', v, '"') else format(v, scientific = FALSE, digits = 6)
+    paste0('  "', k, '": ', v)
+  }, character(1)), collapse = ',\n'), '\n}\n')
+  writeLines(sc_json, paste0(opt$output, '.strand_check.json'), sep = '')
+  log_add(log_file = log_file, message = paste0('Strand check summary written to ', opt$output, '.strand_check.json.'))
+}
 
 #####
 # Write out munged results

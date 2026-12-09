@@ -233,6 +233,43 @@ test_that("format_header functions correctly with no errors or warnings", {
   expect_equal(names(formatted_data), expected_colnames)
 })
 
+test_that("head_interp retains a CHR column whose values carry a 'chr' prefix", {
+  # Chromosome values like 'chr1' must not cause CHR to be dropped as non-numeric
+  mock_data <- data.table(
+    SNP = c("rs1", "rs2"),
+    A1 = c("A", "G"),
+    A2 = c("T", "C"),
+    BETA = c(0.5, -0.3),
+    P = c(0.001, 0.05),
+    N = c(1000, 2000),
+    CHR = c("chr1", "chr22"),
+    BP = c(12345, 12346)
+  )
+
+  header_info <- head_interp(mock_data)
+
+  expected_interpreted <- c("A1","A2","BETA","BP","CHR","N","P","SNP")
+  expect_equal(header_info$Interpreted, expected_interpreted)
+})
+
+test_that("format_header strips a 'chr' prefix from chromosome values", {
+  mock_data <- data.table(
+    SNP = c("rs1", "rs2"),
+    A1 = c("A", "G"),
+    A2 = c("T", "C"),
+    BETA = c(0.5, -0.3),
+    P = c(0.001, 0.05),
+    N = c(1000, 2000),
+    CHR = c("chr1", "chr22"),
+    BP = c(12345, 12346)
+  )
+
+  formatted_data <- format_header(mock_data)
+
+  expect_true("CHR" %in% names(formatted_data))
+  expect_equal(formatted_data$CHR, c("1", "22"))
+})
+
 #########
 # sumstat_cleaner.R
 #########
@@ -537,4 +574,65 @@ test_that("discord_maf errors when frequencies disagree even after folding (refe
     discord_maf(.discord_targ(ref, runif(5000, 0.05, 0.95)), thresh = 0.2),
     "mismatch"
   )
+})
+
+##########
+# resolve_ambig_strand
+##########
+
+# Harmonised-style input: 4 non-ambiguous + 4 ambiguous variants. REF.FREQ is aligned to A1.
+.ambig_targ <- function(freq = TRUE){
+  d <- data.table(
+    A1 = c('A','C','G','T', 'A','C','T','G'),
+    A2 = c('G','T','A','C', 'T','G','A','C'),
+    BETA = c(0.1, 0.2, -0.1, 0.3, 0.5, -0.4, 0.2, 0.1),
+    REF.FREQ = c(0.2, 0.3, 0.7, 0.1, 0.10, 0.80, 0.45, 0.30))
+  d$IUPAC <- snp_iupac(d$A1, d$A2)
+  if(freq) d$FREQ <- c(0.21, 0.31, 0.69, 0.12,
+                       0.90,   # ambiguous, opposite side to REF.FREQ 0.10 -> complement
+                       0.78,   # ambiguous, same side as REF.FREQ 0.80 -> keep
+                       0.47,   # ambiguous, MAF > 0.4 -> unresolved
+                       0.29)   # ambiguous, same side -> keep
+  d
+}
+
+test_that("resolve_ambig_strand keeps ambiguous variants as reported on the forward strand", {
+  res <- resolve_ambig_strand(.ambig_targ(), n_flipped = 5, n_nonambig_matched = 1000)
+  expect_equal(attr(res, 'strand_check')$call, 'forward')
+  expect_true(all(res$AMBIG_STRAND_OK))
+  expect_equal(res$A1, .ambig_targ()$A1)
+  expect_equal(res$REF.FREQ, .ambig_targ()$REF.FREQ)
+})
+
+test_that("resolve_ambig_strand complements ambiguous variants on the reverse strand", {
+  res <- resolve_ambig_strand(.ambig_targ(), n_flipped = 995, n_nonambig_matched = 1000)
+  expect_equal(attr(res, 'strand_check')$call, 'reverse')
+  expect_true(all(res$AMBIG_STRAND_OK))
+  expect_equal(res$A1, c('A','C','G','T', 'T','G','A','C'))    # only ambiguous complemented
+  expect_equal(res$REF.FREQ, c(0.2, 0.3, 0.7, 0.1, 0.90, 0.20, 0.55, 0.70))
+  expect_equal(res$BETA, .ambig_targ()$BETA)
+})
+
+test_that("resolve_ambig_strand resolves an inconsistent strand using reported frequency", {
+  res <- resolve_ambig_strand(.ambig_targ(), n_flipped = 500, n_nonambig_matched = 1000)
+  sc <- attr(res, 'strand_check')
+  expect_equal(sc$call, 'inconsistent')
+  expect_equal(sc$freq_resolution, 'used')
+  expect_equal(res$AMBIG_STRAND_OK, c(TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE))
+  expect_equal(res$A1[5:8], c('T','C','T','G'))                 # only variant 5 complemented
+  expect_equal(res$REF.FREQ[5], 0.90)                           # now concordant with FREQ 0.90
+  expect_equal(c(sc$n_freq_kept, sc$n_freq_flipped, sc$n_freq_maf_high), c(2, 1, 1))
+})
+
+test_that("resolve_ambig_strand cannot resolve an inconsistent strand without directional frequency", {
+  res <- resolve_ambig_strand(.ambig_targ(freq = FALSE), n_flipped = 500, n_nonambig_matched = 1000)
+  expect_equal(attr(res, 'strand_check')$freq_resolution, 'no_freq')
+  expect_equal(res$AMBIG_STRAND_OK, rep(c(TRUE, FALSE), each = 4))
+  expect_equal(res$A1, .ambig_targ()$A1)
+
+  folded <- .ambig_targ()
+  folded$FREQ <- pmin(folded$FREQ, 1 - folded$FREQ)
+  res <- resolve_ambig_strand(folded, n_flipped = 500, n_nonambig_matched = 1000)
+  expect_equal(attr(res, 'strand_check')$freq_resolution, 'folded')
+  expect_equal(res$AMBIG_STRAND_OK, rep(c(TRUE, FALSE), each = 4))
 })
