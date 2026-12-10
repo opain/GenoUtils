@@ -7,19 +7,23 @@
 check_n(
   targ,
   binary = NA,
-  lower = 0.67,
-  upper = 1.5,
+  lower = 0.6,
+  upper = 3,
+  warn_lower = 0.8,
+  warn_upper = 1.5,
   se_from_n = FALSE,
   min_snps = 1000,
   log_file = NULL
 )
 }
 \arguments{
-\item{targ}{A data frame of cleaned GWAS summary statistics with `N`, `SE` and `REF.FREQ` or `FREQ`.}
+\item{targ}{A data frame of cleaned GWAS summary statistics with `N`, `SE` and `FREQ` or `REF.FREQ`.}
 
 \item{binary}{TRUE for a binary trait, FALSE for continuous, NA if unknown.}
 
-\item{lower, upper}{Bounds on the ratio for a binary trait.}
+\item{lower, upper}{Bounds outside which the check fails (binary traits).}
+
+\item{warn_lower, warn_upper}{Bounds outside which the check warns (binary traits).}
 
 \item{se_from_n}{TRUE if SE was derived from N (Z-score input), which makes the check circular.}
 
@@ -28,18 +32,22 @@ check_n(
 \item{log_file}{Optional; path to a log file where messages will be recorded.}
 }
 \value{
-A list with `status` ('ok', 'fail', 'reported' or 'not_assessable'), `n_snps_used`,
-  `median_n`, `min_n`, `max_n`, `s2`, `ratio`, `implied_neff`, `implied_sd_y` and `message`.
+A list with `status` ('ok', 'warn', 'fail', 'reported' or 'not_assessable'),
+  `n_snps_used`, `median_n`, `min_n`, `max_n`, `ratio`, `implied_neff` (80th percentile),
+  `implied_sd_y` and `message`.
 }
 \description{
-Compares the sample size (N) with the effective sample size implied by the standard errors
-and allele frequencies, as in the LDpred2 QC of Prive et al. (2022). For each variant,
-N x 2pq x SE^2 is approximately 4 for a binary trait analysed on the log-odds scale when N is
-the effective sample size, and approximately the phenotypic variance for a continuous trait.
-The median across common, well-imputed, non-associated variants is used. For a binary trait
-the ratio (median / 4) is the supplied N divided by the effective N implied by the SEs, and
-the check fails when it is outside `lower`-`upper`. For other traits the implied phenotypic
-standard deviation is reported only.
+Compares the sample size (N) with the effective sample size implied by the standard errors,
+allele frequencies and INFO scores (`implied_neff()`), following Prive et al. (2022). The
+ratio is the 20th percentile, across common variants (MAF >= 0.05), of N / implied NEFF;
+when N is the same for every variant this is N divided by the 80th percentile of implied
+NEFF, the global effective sample size estimate of Prive et al. For a binary trait (log odds
+ratios) the ratio is about 1 when N is the effective sample size; related individuals,
+SAIGE, heterogeneous meta-analyses and a single maximum N typically give 1.1-1.6, and
+linear mixed models (e.g. BOLT-LMM) slightly below 1. The check fails outside
+`lower`-`upper` (e.g. about 0.5 for half the effective N, or the total N of a biobank GWAS
+of a rare disease) and warns outside `warn_lower`-`warn_upper`. For other traits only the
+implied phenotypic standard deviation is reported.
 }
 \examples{
 res <- check_n(clean_sumstats_1, binary = FALSE)

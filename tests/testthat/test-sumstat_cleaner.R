@@ -393,8 +393,12 @@ test_that("run sumstat_cleaner.R script with raw_sumstats_2 when N is provided a
   sumstat_cleaner_output_2<-readRDS(system.file("extdata", "sumstat_cleaner_output_2.rds", package = "GenoUtils"))
   sumstat_cleaner_output_2$sumstats$N<-10000
 
-  # Test if the function runs without errors or warnings and correctly updates the header
-  expect_equal(sumstat_cleaner_output_2$sumstats, cleaned)
+  # N is the same for every variant, so no variants are removed for low sample size (the
+  # example output, made with per-variant N, lacks the low-N variants); the rest are unchanged
+  expect_true(all(cleaned$N == 10000))
+  expect_equal(nrow(cleaned), 293)
+  expect_equal(sumstat_cleaner_output_2$sumstats,
+               cleaned[cleaned$SNP %in% sumstat_cleaner_output_2$sumstats$SNP, ])
 })
 
 test_that("run sumstat_cleaner.R script with raw_sumstats_2 and test restricted to chr22", {
@@ -718,9 +722,46 @@ test_that("check_n fails for half the effective sample size and for total N of a
   res <- check_n(.n_sim(10000), binary = TRUE)
   expect_equal(res$status, 'fail'); expect_equal(res$ratio, 0.5, tolerance = 1e-6)
   expect_match(res$message, 'NEFFDIV2')
-  # 10% cases: total N = NEFF / (4 x 0.1 x 0.9)
-  res <- check_n(.n_sim(20000 / (4 * 0.1 * 0.9)), binary = TRUE)
+  # 5% cases: total N = NEFF / (4 x 0.05 x 0.95), ratio 5.3
+  res <- check_n(.n_sim(20000 / (4 * 0.05 * 0.95)), binary = TRUE)
   expect_equal(res$status, 'fail'); expect_match(res$message, 'total sample size')
+  # linear-scale effects of a binary trait (SE ~10x smaller than log OR)
+  res <- check_n(.n_sim(20000, neff = 20000 * 16), binary = TRUE)
+  expect_equal(res$status, 'fail'); expect_match(res$message, 'linear')
+})
+
+test_that("check_n warns for moderate inconsistency (e.g. related individuals, 1.8x)", {
+  res <- check_n(.n_sim(36000), binary = TRUE)
+  expect_equal(res$status, 'warn'); expect_equal(res$ratio, 1.8, tolerance = 1e-6)
+  expect_equal(check_n(.n_sim(36000), binary = TRUE, warn_upper = 2)$status, 'ok')
+})
+
+test_that("check_n uses FREQ over REF.FREQ and corrects for INFO", {
+  x <- .n_sim(20000)
+  x$FREQ <- x$REF.FREQ; x$REF.FREQ <- 0.5
+  expect_equal(check_n(x, binary = TRUE)$ratio, 1, tolerance = 1e-6)
+  # imputed dosages: var(G) = 2pq x INFO, so SE^2 is inflated by 1/INFO
+  x$INFO <- 0.8; x$SE <- x$SE / sqrt(0.8)
+  expect_equal(check_n(x, binary = TRUE)$ratio, 1, tolerance = 1e-6)
+})
+
+test_that("filter_low_n removes variants with low reported N", {
+  x <- .n_sim(20000); low <- 1:500
+  x$N[low] <- 10000
+  out <- filter_low_n(x)
+  expect_equal(nrow(out), nrow(x) - length(low))
+  expect_false(any(out$SNP %in% x$SNP[low]))
+  # constant N: nothing removed, even if SE varies
+  x2 <- .n_sim(20000); x2$SE[low] <- x2$SE[low] * 2
+  expect_equal(nrow(filter_low_n(x2)), nrow(x2))
+})
+
+test_that("use_implied_neff replaces N with bounded per-variant implied NEFF", {
+  x <- .n_sim(184305)
+  x$SE[1:10] <- x$SE[1:10] / 10            # implausibly large implied NEFF
+  out <- use_implied_neff(x)
+  expect_equal(median(out$N), 20000, tolerance = 1e-6)
+  expect_equal(max(out$N), 1.1 * 20000, tolerance = 1e-6)
 })
 
 test_that("check_n only reports for continuous or unknown traits, and is not assessable from Z-only input", {

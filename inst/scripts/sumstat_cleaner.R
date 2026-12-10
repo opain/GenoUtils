@@ -19,11 +19,19 @@ option_list = list(
   make_option("--n_type", action="store", default='unknown', type='character',
               help="What the N column or --n represents for a binary trait: effective, total or unknown. With total and --sampling, N is converted to the effective sample size [optional]"),
   make_option("--n_check", action="store", default=TRUE, type='logical',
-              help="Check N against the effective sample size implied by SE and allele frequency. For a binary trait, the script stops if the ratio is outside --n_check_lower to --n_check_upper. Writes <output>.n_check.json [optional]"),
-  make_option("--n_check_lower", action="store", default=0.67, type='numeric',
-              help="Lower bound for the N check ratio [optional]"),
-  make_option("--n_check_upper", action="store", default=1.5, type='numeric',
-              help="Upper bound for the N check ratio [optional]"),
+              help="Check N against the effective sample size implied by SE, allele frequency and INFO (Prive et al. 2022). For a binary trait, the script stops if the ratio is outside --n_check_lower to --n_check_upper and warns outside --n_warn_lower to --n_warn_upper. Writes <output>.n_check.json [optional]"),
+  make_option("--n_check_lower", action="store", default=0.6, type='numeric',
+              help="The N check fails below this ratio [optional]"),
+  make_option("--n_check_upper", action="store", default=3, type='numeric',
+              help="The N check fails above this ratio [optional]"),
+  make_option("--n_warn_lower", action="store", default=0.8, type='numeric',
+              help="The N check warns below this ratio [optional]"),
+  make_option("--n_warn_upper", action="store", default=1.5, type='numeric',
+              help="The N check warns above this ratio [optional]"),
+  make_option("--n_filter", action="store", default=TRUE, type='logical',
+              help="Remove variants with N < 0.67 x its 90th percentile (Prive et al. 2022) [optional]"),
+  make_option("--n_implied", action="store", default=FALSE, type='logical',
+              help="Binary traits: replace N with the effective sample size implied by SE (bounded to 0.5-1.1 x its 80th percentile) [optional]"),
   make_option("--info", action="store", default=0.9, type='numeric',
               help="INFO threshold [optional]"),
   make_option("--maf", action="store", default=0.01, type='numeric',
@@ -273,14 +281,6 @@ gd_record(gd_ids0, GWAS$GD_ROWID, 'duplicate_id')
 log_add(log_file = log_file, message = paste0('After removal of SNPs with duplicate IDs, ',nrow(GWAS),' variants remain.'))
 
 #####
-# Remove SNPs with N < 3SD from median N
-#####
-
-gd_ids0 <- GWAS$GD_ROWID
-GWAS <- filter_n(targ = GWAS, log_file = log_file)
-gd_record(gd_ids0, GWAS$GD_ROWID, 'n_outlier')
-
-#####
 # Create BETA column if not present
 #####
 
@@ -302,6 +302,58 @@ GWAS<-avoid_gc(targ = GWAS, log_file = log_file)
 GWAS <- insert_se(targ = GWAS, log_file = log_file)
 
 #####
+# Sample size: check N against SE, remove low sample size variants, optionally use the
+# effective sample size implied by SE (writes <output>.n_check.json; stops on failure)
+#####
+
+n_check <- if(isTRUE(opt$n_check)){
+  check_n(targ = GWAS, binary = opt$binary, lower = opt$n_check_lower, upper = opt$n_check_upper,
+          warn_lower = opt$n_warn_lower, warn_upper = opt$n_warn_upper,
+          se_from_n = se_from_n, log_file = log_file)
+} else {
+  log_add(log_file = log_file, message = 'Sample size check skipped.')
+  list(status = 'skipped', median_n = median(GWAS$N, na.rm = TRUE), min_n = min(GWAS$N, na.rm = TRUE), max_n = max(GWAS$N, na.rm = TRUE))
+}
+use_implied <- isTRUE(opt$n_implied) && isTRUE(opt$binary) && !se_from_n
+if(isTRUE(opt$n_implied) && !use_implied){
+  log_add(log_file = log_file, message = 'The effective sample size implied by SE is only used for binary traits with reported SE; N is used as supplied.')
+}
+# With the implied effective sample size, a misspecified N no longer matters, unless the
+# effects are not log odds ratios (ratio < 0.15), which the implied value cannot correct.
+n_fail <- identical(n_check$status, 'fail') && !(use_implied && isTRUE(n_check$ratio >= 0.15))
+
+n_removed_low_n <- 0L
+if(!n_fail && isTRUE(opt$n_filter)){
+  gd_ids0 <- GWAS$GD_ROWID
+  GWAS <- filter_low_n(targ = GWAS, log_file = log_file)
+  gd_record(gd_ids0, GWAS$GD_ROWID, 'n_outlier')
+  n_removed_low_n <- length(gd_ids0) - nrow(GWAS)
+}
+if(!n_fail && use_implied){
+  GWAS <- use_implied_neff(targ = GWAS, log_file = log_file)
+  n_source <- 'neff_implied_from_se'
+}
+
+n_check <- c(list(n_source = n_source, binary = opt$binary, n_type = opt$n_type, sampling = opt$sampling,
+                  n_implied = use_implied, n_removed_low_n = n_removed_low_n), n_check)
+if(use_implied && !n_fail){
+  n_check$median_n <- median(GWAS$N, na.rm = TRUE)
+  n_check$min_n <- min(GWAS$N, na.rm = TRUE)
+  n_check$max_n <- max(GWAS$N, na.rm = TRUE)
+}
+nc_json <- paste0('{\n', paste0(vapply(names(n_check), function(k){
+  v <- n_check[[k]]
+  v <- if(is.null(v) || length(v) == 0 || is.na(v)) 'null' else if(is.logical(v)) tolower(as.character(v)) else if(is.character(v)) paste0('"', gsub('"', '\\\\"', v), '"') else format(v, scientific = FALSE, digits = 6)
+  paste0('  "', k, '": ', v)
+}, character(1)), collapse = ',\n'), '\n}\n')
+writeLines(nc_json, paste0(opt$output, '.n_check.json'), sep = '')
+if(n_fail){
+  msg <- paste0('Sample size check failed: ', n_check$message)
+  log_add(log_file = log_file, message = paste0('ERROR: ', msg))
+  stop(msg, call. = FALSE)
+}
+
+#####
 # Remove SNPs with SE == 0 or Inf
 #####
 
@@ -310,29 +362,6 @@ GWAS<-GWAS[GWAS$SE != 0 & !(is.infinite(GWAS$SE)),]
 gd_record(gd_ids0, GWAS$GD_ROWID, 'se_zero')
 log_add(log_file = log_file, message = paste0('After removal of SNPs with SE == 0, ',nrow(GWAS),' variants remain.'))
 
-#####
-# Check N is consistent with SE (writes <output>.n_check.json; stops on failure for a binary trait)
-#####
-
-n_check <- if(isTRUE(opt$n_check)){
-  check_n(targ = GWAS, binary = opt$binary, lower = opt$n_check_lower, upper = opt$n_check_upper,
-          se_from_n = se_from_n, log_file = log_file)
-} else {
-  log_add(log_file = log_file, message = 'Sample size check skipped.')
-  list(status = 'skipped', median_n = median(GWAS$N, na.rm = TRUE), min_n = min(GWAS$N, na.rm = TRUE), max_n = max(GWAS$N, na.rm = TRUE))
-}
-n_check <- c(list(n_source = n_source, binary = opt$binary, n_type = opt$n_type, sampling = opt$sampling), n_check)
-nc_json <- paste0('{\n', paste0(vapply(names(n_check), function(k){
-  v <- n_check[[k]]
-  v <- if(is.null(v) || length(v) == 0 || is.na(v)) 'null' else if(is.logical(v)) tolower(as.character(v)) else if(is.character(v)) paste0('"', gsub('"', '\\\\"', v), '"') else format(v, scientific = FALSE, digits = 6)
-  paste0('  "', k, '": ', v)
-}, character(1)), collapse = ',\n'), '\n}\n')
-writeLines(nc_json, paste0(opt$output, '.n_check.json'), sep = '')
-if(identical(n_check$status, 'fail')){
-  msg <- paste0('Sample size check failed: ', n_check$message)
-  log_add(log_file = log_file, message = paste0('ERROR: ', msg))
-  stop(msg, call. = FALSE)
-}
 
 #####
 # Log summary statistics describing the cleaned sumstats

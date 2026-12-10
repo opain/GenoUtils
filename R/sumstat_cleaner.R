@@ -474,26 +474,57 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
   return(list(sumstats = sumstats, n_source = n_source))
 }
 
+#' Effective sample size implied by each variant's standard error
+#'
+#' For a binary trait analysed by logistic regression, SE^2 is approximately
+#' 4 / (var(G) x NEFF), so NEFF_j = 4 / (var(G_j) x SE_j^2), with var(G_j) = 2p(1-p) x INFO_j
+#' (Prive et al. 2022, Equation 5; the beta^2 term is negligible and omitted). For other traits
+#' the same quantity is the sample size scaled by 4 / var(y), so ratios between variants are
+#' still meaningful. Uses the reported allele frequency (FREQ) when present, otherwise the
+#' reference frequency (REF.FREQ).
+#'
+#' @param targ A data frame of GWAS summary statistics with `SE` and `FREQ` or `REF.FREQ`.
+#'
+#' @return A numeric vector (NA where it cannot be computed).
+#' @export
+#'
+#' @examples
+#' n_imp <- implied_neff(clean_sumstats_1)
+implied_neff<-function(targ){
+  freq_col <- if('FREQ' %in% names(targ)) 'FREQ' else if('REF.FREQ' %in% names(targ)) 'REF.FREQ' else NA
+  if(is.na(freq_col) || !('SE' %in% names(targ))) return(rep(NA_real_, nrow(targ)))
+  p <- as.numeric(targ[[freq_col]])
+  info <- if('INFO' %in% names(targ)) pmin(as.numeric(targ$INFO), 1) else 1
+  out <- 4 / (2 * p * (1 - p) * info * as.numeric(targ$SE)^2)
+  out[!is.finite(out) | out <= 0] <- NA_real_
+  return(out)
+}
+
 #' Check the sample size is consistent with the standard errors
 #'
-#' Compares the sample size (N) with the effective sample size implied by the standard errors
-#' and allele frequencies, as in the LDpred2 QC of Prive et al. (2022). For each variant,
-#' N x 2pq x SE^2 is approximately 4 for a binary trait analysed on the log-odds scale when N is
-#' the effective sample size, and approximately the phenotypic variance for a continuous trait.
-#' The median across common, well-imputed, non-associated variants is used. For a binary trait
-#' the ratio (median / 4) is the supplied N divided by the effective N implied by the SEs, and
-#' the check fails when it is outside `lower`-`upper`. For other traits the implied phenotypic
-#' standard deviation is reported only.
+#' Compares the sample size (N) with the effective sample size implied by the standard errors,
+#' allele frequencies and INFO scores (`implied_neff()`), following Prive et al. (2022). The
+#' ratio is the 20th percentile, across common variants (MAF >= 0.05), of N / implied NEFF;
+#' when N is the same for every variant this is N divided by the 80th percentile of implied
+#' NEFF, the global effective sample size estimate of Prive et al. For a binary trait (log odds
+#' ratios) the ratio is about 1 when N is the effective sample size; related individuals,
+#' SAIGE, heterogeneous meta-analyses and a single maximum N typically give 1.1-1.6, and
+#' linear mixed models (e.g. BOLT-LMM) slightly below 1. The check fails outside
+#' `lower`-`upper` (e.g. about 0.5 for half the effective N, or the total N of a biobank GWAS
+#' of a rare disease) and warns outside `warn_lower`-`warn_upper`. For other traits only the
+#' implied phenotypic standard deviation is reported.
 #'
-#' @param targ A data frame of cleaned GWAS summary statistics with `N`, `SE` and `REF.FREQ` or `FREQ`.
+#' @param targ A data frame of cleaned GWAS summary statistics with `N`, `SE` and `FREQ` or `REF.FREQ`.
 #' @param binary TRUE for a binary trait, FALSE for continuous, NA if unknown.
-#' @param lower,upper Bounds on the ratio for a binary trait.
+#' @param lower,upper Bounds outside which the check fails (binary traits).
+#' @param warn_lower,warn_upper Bounds outside which the check warns (binary traits).
 #' @param se_from_n TRUE if SE was derived from N (Z-score input), which makes the check circular.
 #' @param min_snps Minimum number of variants needed to perform the check.
 #' @param log_file Optional; path to a log file where messages will be recorded.
 #'
-#' @return A list with `status` ('ok', 'fail', 'reported' or 'not_assessable'), `n_snps_used`,
-#'   `median_n`, `min_n`, `max_n`, `s2`, `ratio`, `implied_neff`, `implied_sd_y` and `message`.
+#' @return A list with `status` ('ok', 'warn', 'fail', 'reported' or 'not_assessable'),
+#'   `n_snps_used`, `median_n`, `min_n`, `max_n`, `ratio`, `implied_neff` (80th percentile),
+#'   `implied_sd_y` and `message`.
 #' @export
 #'
 #' @import data.table
@@ -501,13 +532,14 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
 #'
 #' @examples
 #' res <- check_n(clean_sumstats_1, binary = FALSE)
-check_n<-function(targ, binary = NA, lower = 0.67, upper = 1.5, se_from_n = FALSE, min_snps = 1000, log_file = NULL){
+check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.8, warn_upper = 1.5,
+                  se_from_n = FALSE, min_snps = 1000, log_file = NULL){
   if (is.data.frame(targ)) {
     targ <- data.table::as.data.table(targ)
   }
   out <- list(status = 'not_assessable', n_snps_used = 0L,
               median_n = NA_real_, min_n = NA_real_, max_n = NA_real_,
-              s2 = NA_real_, ratio = NA_real_, implied_neff = NA_real_, implied_sd_y = NA_real_,
+              ratio = NA_real_, implied_neff = NA_real_, implied_sd_y = NA_real_,
               message = NA_character_)
   if('N' %in% names(targ)){
     out$median_n <- median(targ$N, na.rm = TRUE)
@@ -515,45 +547,46 @@ check_n<-function(targ, binary = NA, lower = 0.67, upper = 1.5, se_from_n = FALS
     out$max_n <- max(targ$N, na.rm = TRUE)
   }
 
-  freq_col <- if('REF.FREQ' %in% names(targ)) 'REF.FREQ' else if('FREQ' %in% names(targ)) 'FREQ' else NA
+  freq_col <- if('FREQ' %in% names(targ)) 'FREQ' else if('REF.FREQ' %in% names(targ)) 'REF.FREQ' else NA
   if(isTRUE(se_from_n)){
     out$message <- 'SE was derived from N (Z-score input), so N cannot be checked against SE.'
   } else if(is.na(freq_col) || !all(c('N','SE') %in% names(targ))){
     out$message <- 'N, SE or allele frequency is unavailable, so N cannot be checked against SE.'
   } else {
     p <- targ[[freq_col]]
-    keep <- is.finite(targ$SE) & targ$SE > 0 & is.finite(targ$N) & targ$N > 0 &
-            is.finite(p) & p >= 0.05 & p <= 0.95
-    if('INFO' %in% names(targ)) keep <- keep & !is.na(targ$INFO) & targ$INFO >= 0.9
-    if('P' %in% names(targ)) keep <- keep & !is.na(targ$P) & targ$P > 1e-5
+    imp <- implied_neff(targ)
+    keep <- is.finite(imp) & is.finite(targ$N) & targ$N > 0 & is.finite(p) & p >= 0.05 & p <= 0.95
     out$n_snps_used <- sum(keep)
     if(out$n_snps_used < min_snps){
       out$message <- paste0('Only ', out$n_snps_used, ' variants were suitable (fewer than ', min_snps, '), so N cannot be checked against SE.')
     } else {
-      out$s2 <- median(targ$N[keep] * 2 * p[keep] * (1 - p[keep]) * targ$SE[keep]^2)
+      r <- targ$N[keep] / imp[keep]
       if(isTRUE(binary)){
-        out$ratio <- out$s2 / 4
-        out$implied_neff <- out$median_n / out$ratio
-        if(out$ratio >= lower && out$ratio <= upper){
+        out$ratio <- unname(quantile(r, 0.2))
+        out$implied_neff <- unname(quantile(imp[keep], 0.8))
+        ratio_txt <- paste0('The sample size (median N = ', format(round(out$median_n), big.mark = ',', scientific = FALSE),
+                            ') is ', signif(out$ratio, 2), ' times the effective sample size implied by the standard errors and allele frequencies (about ',
+                            format(round(out$implied_neff), big.mark = ',', scientific = FALSE), '). ')
+        hint <- if(out$ratio < 0.15){
+          'The effect sizes look like they are on the linear (0/1) scale, e.g. from BOLT-LMM or another linear model of a binary trait, rather than log odds ratios.'
+        } else if(out$ratio < 1){
+          'N is too small. A ratio near 0.5 usually means half the effective sample size was supplied (e.g. a NEFFDIV2 or Neff_half column): if so, set that column\'s interpretation to NEFFDIV2.'
+        } else {
+          'N is too large. This usually means the total sample size (cases + controls) was supplied for a GWAS with unequal numbers of cases and controls: give the numbers of cases and controls or an effective sample size (NEFF) column, or set the N type to total and provide the proportion of cases.'
+        }
+        if(out$ratio < lower || out$ratio > upper){
+          out$status <- 'fail'
+          out$message <- paste0(ratio_txt, hint, ' Alternatively, use the effective sample size estimated from the standard errors, or skip the sample size check if you are confident N is correct.')
+        } else if(out$ratio < warn_lower || out$ratio > warn_upper){
+          out$status <- 'warn'
+          out$message <- paste0(ratio_txt, 'Ratios of 1.1-1.6 are common for meta-analyses and biobank GWAS with related individuals, and slightly below 1 for linear mixed models, but N may be misspecified: SNP-heritability estimates scale with 1/N.')
+        } else {
           out$status <- 'ok'
           out$message <- paste0('N is consistent with the effective sample size implied by the SEs (ratio ', signif(out$ratio, 3), ').')
-        } else {
-          out$status <- 'fail'
-          ratio_txt <- paste0('The sample size (median N = ', format(round(out$median_n), big.mark = ',', scientific = FALSE),
-                              ') is ', signif(out$ratio, 2), ' times the effective sample size implied by the standard errors and allele frequencies (about ',
-                              format(round(out$implied_neff), big.mark = ',', scientific = FALSE), '). ')
-          hint <- if(out$ratio < 0.15){
-            'The effect sizes look like they are on the linear (0/1) scale, e.g. from BOLT-LMM or another linear model of a binary trait, rather than log odds ratios.'
-          } else if(out$ratio < lower){
-            'N is too small. A ratio near 0.5 usually means half the effective sample size was supplied (e.g. a NEFFDIV2 or Neff_half column): if so, set that column\'s interpretation to NEFFDIV2.'
-          } else {
-            'N is too large. This usually means the total sample size (cases + controls) was supplied for a GWAS with unequal numbers of cases and controls: give the numbers of cases and controls or an effective sample size (NEFF) column, or set the N type to total and provide the proportion of cases.'
-          }
-          out$message <- paste0(ratio_txt, hint, ' If you are confident N is correct, the sample size check can be skipped.')
         }
       } else {
         out$status <- 'reported'
-        out$implied_sd_y <- sqrt(out$s2)
+        out$implied_sd_y <- sqrt(4 * median(r))
         out$message <- paste0('Implied phenotypic SD given N and SE is ', signif(out$implied_sd_y, 3),
                               ' (close to 1 for a standardised continuous trait).')
       }
@@ -561,6 +594,73 @@ check_n<-function(targ, binary = NA, lower = 0.67, upper = 1.5, se_from_n = FALS
   }
   log_add(log_file = log_file, message = paste0('Sample size check (', out$status, '): ', out$message))
   return(out)
+}
+
+#' Remove variants with a low sample size
+#'
+#' Removes variants whose reported sample size (N) is below `frac` times its `q` quantile,
+#' following Prive et al. (2022): by default, less than 0.67 times the 90th percentile. This
+#' removes variants analysed in only a subset of the cohorts of a meta-analysis. Nothing is
+#' removed when N is the same for every variant.
+#'
+#' @param targ A data frame of GWAS summary statistics with `N`.
+#' @param frac,q Variants with N < frac x quantile(N, q) are removed.
+#' @param log_file Optional; path to a log file where messages will be recorded.
+#'
+#' @return The filtered data frame.
+#' @export
+#'
+#' @import data.table
+#' @import stats
+#'
+#' @examples
+#' filtered_data <- filter_low_n(clean_sumstats_1)
+filter_low_n<-function(targ, frac = 0.67, q = 0.9, log_file = NULL){
+  if (is.data.frame(targ)) {
+    targ <- data.table::as.data.table(targ)
+  }
+  if(!('N' %in% names(targ)) || length(unique(targ$N[!is.na(targ$N)])) < 2){
+    log_add(log_file = log_file, message = 'N is the same for every variant, so no variants were removed for low sample size.')
+    return(targ)
+  }
+  thresh <- frac * unname(quantile(targ$N, q, na.rm = TRUE))
+  targ <- targ[!is.na(targ$N) & targ$N >= thresh,]
+  log_add(log_file = log_file, message = paste0('After removal of variants with N < ', frac, ' x its ', 100*q, 'th percentile (', signif(thresh, 4), '), ', nrow(targ), ' variants remain.'))
+  return(targ)
+}
+
+#' Replace N with the effective sample size implied by the standard errors
+#'
+#' For a binary trait (log odds ratios), sets N to each variant's implied effective sample size
+#' (`implied_neff()`), bounded to 0.5-1.1 times a global estimate (the 80th percentile over
+#' common variants), as in Prive et al. (2022).
+#'
+#' @param targ A data frame of cleaned GWAS summary statistics with `SE` and allele frequency.
+#' @param log_file Optional; path to a log file where messages will be recorded.
+#'
+#' @return The data frame with `N` replaced.
+#' @export
+#'
+#' @import data.table
+#' @import stats
+#'
+#' @examples
+#' updated <- use_implied_neff(clean_sumstats_1)
+use_implied_neff<-function(targ, log_file = NULL){
+  if (is.data.frame(targ)) {
+    targ <- data.table::as.data.table(targ)
+  }
+  imp <- implied_neff(targ)
+  freq_col <- if('FREQ' %in% names(targ)) 'FREQ' else 'REF.FREQ'
+  p <- targ[[freq_col]]
+  common <- is.finite(imp) & is.finite(p) & p >= 0.05 & p <= 0.95
+  if(!any(common)) stop('The effective sample size cannot be estimated from the standard errors.', call. = FALSE)
+  global <- unname(quantile(imp[common], 0.8))
+  imp[is.na(imp)] <- global
+  targ$N <- pmin(pmax(imp, 0.5 * global), 1.1 * global)
+  log_add(log_file = log_file, message = paste0('Sample size (N) replaced by the effective sample size implied by the standard errors (global estimate ',
+                                                format(round(global), big.mark = ',', scientific = FALSE), '; per-variant values bounded to 0.5-1.1 times this).'))
+  return(targ)
 }
 
 #' Remove Ambiguous SNPs from Data
