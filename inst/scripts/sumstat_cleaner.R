@@ -152,7 +152,9 @@ gd_P <- if('P' %in% names(GWAS)){
 }
 
 gd_orig <- data.table(GD_ROWID = GWAS$GD_ROWID, IUPAC = GWAS$IUPAC, P = gd_P)
-for(cc in c('SNP','CHR','BP')){
+# Reported FREQ and INFO (if present) let the lost-signal report show whether a removed variant
+# would have failed the MAF / INFO filters anyway.
+for(cc in c('SNP','CHR','BP','FREQ','INFO')){
   if(cc %in% names(GWAS)) gd_orig[[cc]] <- GWAS[[cc]]
 }
 
@@ -319,9 +321,10 @@ gd_removed_dt <- if(length(gd_removed) > 0) data.table::rbindlist(gd_removed) el
 gd_removed_full <- merge(gd_removed_dt, gd_orig, by = 'GD_ROWID', all.x = TRUE)
 
 # (B1) Per-variant removed file in the user's build, limited to P < removed_p_thresh to stay small.
-# When the input had no CHR/BP, only SNP, P and reason are written. Variants whose P could not be
-# determined are omitted (they cannot be ranked by significance).
-gd_cols <- intersect(c('SNP','CHR','BP','P'), names(gd_removed_full))
+# When the input had no CHR/BP, only SNP, P and reason are written; reported FREQ and INFO are added
+# when the input had them. Variants whose P could not be determined are omitted (they cannot be
+# ranked by significance).
+gd_cols <- intersect(c('SNP','CHR','BP','P','FREQ','INFO'), names(gd_removed_full))
 gd_out <- gd_removed_full[!is.na(P) & P < opt$removed_p_thresh, c(gd_cols, 'reason'), with = FALSE]
 if(nrow(gd_out) > 0) gd_out <- gd_out[order(P)]
 if(file.exists(paste0(opt$output,'.removed.gz'))){
