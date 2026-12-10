@@ -11,9 +11,19 @@ option_list = list(
   make_option("--population", action="store", default=NA, type='character',
               help="Reference population code [required]"),
   make_option("--sampling", action="store", default=NA, type='numeric',
-              help="Sampling fraction of cases vs. controls [optional]"),
+              help="Proportion of cases in the GWAS sample [optional]"),
   make_option("--n", action="store", default=NA, type='numeric',
-              help="Total sample size [optional]"),
+              help="Sample size, used when the sumstats have no sample size column [optional]"),
+  make_option("--binary", action="store", default=NA, type='logical',
+              help="T for a binary (case-control) trait, F for continuous [optional]"),
+  make_option("--n_type", action="store", default='unknown', type='character',
+              help="What the N column or --n represents for a binary trait: effective, total or unknown. With total and --sampling, N is converted to the effective sample size [optional]"),
+  make_option("--n_check", action="store", default=TRUE, type='logical',
+              help="Check N against the effective sample size implied by SE and allele frequency. For a binary trait, the script stops if the ratio is outside --n_check_lower to --n_check_upper. Writes <output>.n_check.json [optional]"),
+  make_option("--n_check_lower", action="store", default=0.67, type='numeric',
+              help="Lower bound for the N check ratio [optional]"),
+  make_option("--n_check_upper", action="store", default=1.5, type='numeric',
+              help="Upper bound for the N check ratio [optional]"),
   make_option("--info", action="store", default=0.9, type='numeric',
               help="INFO threshold [optional]"),
   make_option("--maf", action="store", default=0.01, type='numeric',
@@ -76,15 +86,6 @@ log_add(log_file = log_file, message = paste0('GWAS contains ',nrow(GWAS),' vari
 # Update header and drop columns that aren't recognised
 GWAS <- format_header(sumstats = GWAS, log_file = log_file)
 
-# Insert N using opt$N if N data isn't already present
-if(!(all(c('N_CAS','N_CON') %in% names(GWAS)) | 'N' %in% names(GWAS))){
-  if(is.na(opt$n)){
-    stop("N (sample size) information must be provided.\n")
-  } else {
-    GWAS$N <- opt$n
-  }
-}
-
 if(any(names(GWAS) == 'CHR')){
   GWAS <- GWAS[GWAS$CHR %in% CHROMS,]
 }
@@ -98,10 +99,16 @@ if(!('FREQ' %in% names(GWAS)) & all(c('FRQ_A','FRQ_U') %in% names(GWAS))){
   GWAS$FREQ <- calc_mean_freq(sumstats = GWAS, sampling = opt$sampling, log_file = log_file)
 }
 
-# If N_CAS and N_CON are provided, but N is not, calculate total N
-if(all(c('N_CAS','N_CON') %in% names(GWAS)) & !('N' %in% names(GWAS))){
-  GWAS$N <- GWAS$N_CAS + GWAS$N_CON
-}
+# Set N, preferring the effective sample size (see resolve_n)
+if(!is.na(opt$n_type) && opt$n_type == 'NA') opt$n_type <- 'unknown'
+n_res <- resolve_n(sumstats = GWAS, n = opt$n, sampling = opt$sampling, binary = opt$binary,
+                   n_type = opt$n_type, log_file = log_file)
+GWAS <- n_res$sumstats
+n_source <- n_res$n_source
+rm(n_res)
+
+# SE is later derived from N when only Z is reported, which would make the N check circular
+se_from_n <- 'Z' %in% names(GWAS) & !any(c('BETA','OR') %in% names(GWAS))
 
 # Retain only expected columns
 GWAS <- GWAS[, names(GWAS) %in% c('CHR','BP','SNP','A1','A2','BETA','SE','OR','Z','FREQ','N','INFO','P'), with=F]
@@ -302,6 +309,30 @@ gd_ids0 <- GWAS$GD_ROWID
 GWAS<-GWAS[GWAS$SE != 0 & !(is.infinite(GWAS$SE)),]
 gd_record(gd_ids0, GWAS$GD_ROWID, 'se_zero')
 log_add(log_file = log_file, message = paste0('After removal of SNPs with SE == 0, ',nrow(GWAS),' variants remain.'))
+
+#####
+# Check N is consistent with SE (writes <output>.n_check.json; stops on failure for a binary trait)
+#####
+
+n_check <- if(isTRUE(opt$n_check)){
+  check_n(targ = GWAS, binary = opt$binary, lower = opt$n_check_lower, upper = opt$n_check_upper,
+          se_from_n = se_from_n, log_file = log_file)
+} else {
+  log_add(log_file = log_file, message = 'Sample size check skipped.')
+  list(status = 'skipped', median_n = median(GWAS$N, na.rm = TRUE), min_n = min(GWAS$N, na.rm = TRUE), max_n = max(GWAS$N, na.rm = TRUE))
+}
+n_check <- c(list(n_source = n_source, binary = opt$binary, n_type = opt$n_type, sampling = opt$sampling), n_check)
+nc_json <- paste0('{\n', paste0(vapply(names(n_check), function(k){
+  v <- n_check[[k]]
+  v <- if(is.null(v) || length(v) == 0 || is.na(v)) 'null' else if(is.logical(v)) tolower(as.character(v)) else if(is.character(v)) paste0('"', gsub('"', '\\\\"', v), '"') else format(v, scientific = FALSE, digits = 6)
+  paste0('  "', k, '": ', v)
+}, character(1)), collapse = ',\n'), '\n}\n')
+writeLines(nc_json, paste0(opt$output, '.n_check.json'), sep = '')
+if(identical(n_check$status, 'fail')){
+  msg <- paste0('Sample size check failed: ', n_check$message)
+  log_add(log_file = log_file, message = paste0('ERROR: ', msg))
+  stop(msg, call. = FALSE)
+}
 
 #####
 # Log summary statistics describing the cleaned sumstats

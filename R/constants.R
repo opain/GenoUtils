@@ -205,12 +205,21 @@ ss_head_dict<-list(
     "N_CTRLS",
     "NCTRLS"
   ),
-  #    NEF = c(
-  #        "NEF",
-  #        "NEFF",
-  #        "NEFFECTIVE",
-  #        "NE"
-  #    ),
+  NEF = c(
+    "NEF",
+    "NEFF",
+    "N_EFF",
+    "NEFFECTIVE",
+    "N_EFFECTIVE",
+    "EFFECTIVE_N"
+  ),
+  # Half the effective sample size (e.g. PGC NEFFDIV2); doubled by resolve_n()
+  NEFFDIV2 = c(
+    "NEFFDIV2",
+    "NEFF_DIV2",
+    "NEFF_HALF",
+    "NEFFHALF"
+  ),
   FREQ = c(
     "FRQ",
     "FREQ",

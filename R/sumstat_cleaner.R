@@ -32,7 +32,7 @@ head_interp<-function(sub_ss){
   int_header[!(toupper(int_header) %in% unlist(ss_head_dict))]<-NA
 
   # For columns interpreted as numeric fields, check values are actually numeric
-  numeric_fields <- c('CHR','BP','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEF','FREQ','FRQ_A','FRQ_U','INFO')
+  numeric_fields <- c('CHR','BP','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO')
   non_numeric_cols <- character(0)
   for(j in seq_along(int_header)){
     if(!is.na(int_header[j]) && int_header[j] %in% numeric_fields){
@@ -77,7 +77,7 @@ head_interp<-function(sub_ss){
   header_interp$Keep<-as.character(header_interp$Keep)
 
   # Insert description of each column after interpretation
-  header_labels<-data.frame(Interpreted=c('SNP','CHR','BP','A1','A2','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEF','FREQ','FRQ_A','FREQ_U','INFO'),
+  header_labels<-data.frame(Interpreted=c('SNP','CHR','BP','A1','A2','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO'),
                             Description=c("RSID for variant",
                                           "Chromosome number",
                                           "Base pair position",
@@ -92,6 +92,7 @@ head_interp<-function(sub_ss){
                                           "Number of cases",
                                           "Number of controls",
                                           "Effective sample size",
+                                          "Half the effective sample size",
                                           "Allele frequency",
                                           "Allele frequency in cases",
                                           "Allele frequency in controls",
@@ -157,8 +158,8 @@ format_header<-function(sumstats, log_file = NULL){
     messages <- c(messages, "Error: Either SNP, or CHR and BP, must be present.")
     error<-T
   }
-  if(any(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) & sum(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) == 1 & !('N' %in% header_interpretation$Interpreted)){
-    messages <- c(messages, "Error: Either N, or both N_CAS and N_CON must be present.")
+  if(any(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) & sum(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) == 1 & !any(c('N','NEF','NEFFDIV2') %in% header_interpretation$Interpreted)){
+    messages <- c(messages, "Error: Either N, NEFF, or both N_CAS and N_CON must be present.")
     error<-T
   }
   if(all(!(c('P','Z') %in% header_interpretation$Interpreted)) & all(!(c('BETA','OR','SE') %in% header_interpretation$Interpreted))){
@@ -232,26 +233,19 @@ calc_mean_freq<-function(sumstats, sampling = NA, log_file = NULL){
     sumstats <- data.table::as.data.table(sumstats)
   }
 
-  # Convert data.frame to data.table if necessary
-  if (is.data.frame(sumstats)) {
-    sumstats <- data.table::as.data.table(sumstats)
+  if(!all(c('FRQ_A','FRQ_U') %in% names(sumstats))){
+    return(NULL)
   }
 
-  if(all(c('FRQ_A','FRQ_U') %in% names(sumstats))){
-    if(all(c('FRQ_A','FRQ_U','N_CAS','N_CON') %in% names(sumstats))){
-      FREQ<- ((sumstats$FRQ_A*sumstats$N_CAS) + (sumstats$FRQ_U*sumstats$N_CON))/(sumstats$N_CAS + sumstats$N_CON)
-      log_add(log_file = log_file, message = 'Average allele frequency calculated weighted by N_CAS and N_CON.')
-    }
-    if(all(c('FRQ_A','FRQ_U') %in% names(sumstats)) & any(!(c('FRQ_A','FRQ_U') %in% names(sumstats))) & !(is.na(sampling))){
-      FREQ<- (sumstats$FRQ_A*sampling) + (sumstats$FRQ_U*(1-sampling))
-      log_add(log_file = log_file, message = 'Average allele frequency calculated weighted by sampling fraction.')
-    }
-    if(all(c('FRQ_A','FRQ_U') %in% names(sumstats)) & any(!(c('FRQ_A','FRQ_U') %in% names(sumstats))) & is.na(sampling)){
-      FREQ<- mean(sumstats$FRQ_A, sumstats$FRQ_U)
-      log_add(log_file = log_file, message = 'Average allele frequency calculated assuming N_CAS == N_CON.')
-    }
+  if(all(c('N_CAS','N_CON') %in% names(sumstats))){
+    FREQ <- ((sumstats$FRQ_A*sumstats$N_CAS) + (sumstats$FRQ_U*sumstats$N_CON))/(sumstats$N_CAS + sumstats$N_CON)
+    log_add(log_file = log_file, message = 'Average allele frequency calculated weighted by N_CAS and N_CON.')
+  } else if(!is.null(sampling) && !is.na(sampling)){
+    FREQ <- (sumstats$FRQ_A*sampling) + (sumstats$FRQ_U*(1-sampling))
+    log_add(log_file = log_file, message = 'Average allele frequency calculated weighted by sampling fraction.')
   } else {
-    FREQ<-NULL
+    FREQ <- (sumstats$FRQ_A + sumstats$FRQ_U) / 2
+    log_add(log_file = log_file, message = 'Average allele frequency calculated assuming N_CAS == N_CON.')
   }
 
   return(FREQ)
@@ -390,6 +384,183 @@ snp_allele_comp<-function(x=NA){
 #' effective_size <- neff(1000, 1500)
 neff<-function(ncas, ncon){
   return(4/((1/ncas)+(1/ncon)))
+}
+
+#' Resolve the sample size (N) column
+#'
+#' Sets the `N` column used downstream, preferring the effective sample size (NEFF) for
+#' case-control GWAS. Sources are used in this order: an `NEF` (effective N) column; an
+#' `NEFFDIV2` (half effective N) column, doubled; `N_CAS` and `N_CON`, converted per variant
+#' with `neff()`; an `N` column, or `n` when no column is present. For a binary trait whose N
+#' is the total sample size (`binary = TRUE`, `n_type = 'total'`), N is converted to the
+#' effective sample size using the proportion of cases (`sampling`): N x 4 x sampling x (1 - sampling).
+#' Variants missing the primary source take the next available source.
+#'
+#' @param sumstats A data frame of GWAS summary statistics with interpreted column names.
+#' @param n Optional; sample size used when the sumstats contain no sample size column.
+#' @param sampling Optional; proportion of cases in the GWAS sample.
+#' @param binary Optional; TRUE for a binary (case-control) trait, FALSE for continuous, NA if unknown.
+#' @param n_type Optional; what the supplied N represents: 'effective', 'total' or 'unknown'.
+#' @param log_file Optional; path to a log file where messages will be recorded.
+#'
+#' @return A list with `sumstats` (with an `N` column) and `n_source`, one of 'neff_column',
+#'   'neffdiv2_column', 'neff_from_counts', 'neff_from_total_and_fraction', 'n_column' or 'user_n'.
+#' @export
+#'
+#' @import data.table
+#'
+#' @examples
+#' res <- resolve_n(data.frame(SNP = 'rs1', N_CAS = 1000, N_CON = 3000))
+#' res$sumstats$N
+resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, log_file = NULL){
+  if (is.data.frame(sumstats)) {
+    sumstats <- data.table::as.data.table(sumstats)
+  }
+  nm <- names(sumstats)
+  na_val <- function(x) is.null(x) || length(x) == 0 || is.na(x)
+
+  # Candidate per-variant sample sizes, in order of preference
+  cand <- list()
+  if('NEF' %in% nm) cand$neff_column <- as.numeric(sumstats$NEF)
+  if('NEFFDIV2' %in% nm) cand$neffdiv2_column <- 2 * as.numeric(sumstats$NEFFDIV2)
+  if(all(c('N_CAS','N_CON') %in% nm)) cand$neff_from_counts <- neff(as.numeric(sumstats$N_CAS), as.numeric(sumstats$N_CON))
+  if('N' %in% nm){
+    cand$n_column <- as.numeric(sumstats$N)
+  } else if(!na_val(n)){
+    cand$user_n <- rep(as.numeric(n), nrow(sumstats))
+  }
+
+  if(length(cand) == 0){
+    stop("N (sample size) information must be provided.\n", call. = FALSE)
+  }
+
+  # Total N of a binary trait -> effective N, using the proportion of cases
+  if(isTRUE(binary) && identical(n_type, 'total') && any(c('n_column','user_n') %in% names(cand))){
+    if(na_val(sampling) || !(sampling > 0 && sampling < 1)){
+      if(!any(c('neff_column','neffdiv2_column','neff_from_counts') %in% names(cand))){
+        msg <- 'The sample size is the total N of a binary trait, but the proportion of cases was not provided, so the effective sample size cannot be calculated.'
+        log_add(log_file = log_file, message = paste0('ERROR: ', msg))
+        stop(msg, call. = FALSE)
+      }
+    } else {
+      key <- intersect(c('n_column','user_n'), names(cand))
+      cand[['neff_from_total_and_fraction']] <- cand[[key]] * 4 * sampling * (1 - sampling)
+      cand[[key]] <- NULL
+    }
+  }
+
+  # Coalesce: primary source, with missing values filled from the next available source
+  n_source <- names(cand)[1]
+  N <- cand[[1]]
+  n_missing_primary <- sum(!is.finite(N))
+  for(k in names(cand)[-1]){
+    fill <- !is.finite(N)
+    if(!any(fill)) break
+    N[fill] <- cand[[k]][fill]
+  }
+
+  src_desc <- c(neff_column = 'the effective sample size (NEFF) column',
+                neffdiv2_column = 'the half effective sample size (NEFFDIV2) column, doubled',
+                neff_from_counts = 'the effective sample size calculated from the numbers of cases and controls (4/(1/N_CAS + 1/N_CON))',
+                neff_from_total_and_fraction = paste0('the effective sample size approximated from the total sample size and the proportion of cases (N x 4 x ', sampling, ' x (1 - ', sampling, '))'),
+                n_column = 'the N column',
+                user_n = 'the sample size provided by the user')
+  log_add(log_file = log_file, message = paste0('Sample size (N) is ', src_desc[[n_source]], '.'))
+  if(n_missing_primary > 0 && length(cand) > 1){
+    log_add(log_file = log_file, message = paste0(n_missing_primary, ' variants missing this were given the next available sample size source (', paste(names(cand)[-1], collapse = ', '), ').'))
+  }
+
+  sumstats$N <- N
+  return(list(sumstats = sumstats, n_source = n_source))
+}
+
+#' Check the sample size is consistent with the standard errors
+#'
+#' Compares the sample size (N) with the effective sample size implied by the standard errors
+#' and allele frequencies, as in the LDpred2 QC of Prive et al. (2022). For each variant,
+#' N x 2pq x SE^2 is approximately 4 for a binary trait analysed on the log-odds scale when N is
+#' the effective sample size, and approximately the phenotypic variance for a continuous trait.
+#' The median across common, well-imputed, non-associated variants is used. For a binary trait
+#' the ratio (median / 4) is the supplied N divided by the effective N implied by the SEs, and
+#' the check fails when it is outside `lower`-`upper`. For other traits the implied phenotypic
+#' standard deviation is reported only.
+#'
+#' @param targ A data frame of cleaned GWAS summary statistics with `N`, `SE` and `REF.FREQ` or `FREQ`.
+#' @param binary TRUE for a binary trait, FALSE for continuous, NA if unknown.
+#' @param lower,upper Bounds on the ratio for a binary trait.
+#' @param se_from_n TRUE if SE was derived from N (Z-score input), which makes the check circular.
+#' @param min_snps Minimum number of variants needed to perform the check.
+#' @param log_file Optional; path to a log file where messages will be recorded.
+#'
+#' @return A list with `status` ('ok', 'fail', 'reported' or 'not_assessable'), `n_snps_used`,
+#'   `median_n`, `min_n`, `max_n`, `s2`, `ratio`, `implied_neff`, `implied_sd_y` and `message`.
+#' @export
+#'
+#' @import data.table
+#' @import stats
+#'
+#' @examples
+#' res <- check_n(clean_sumstats_1, binary = FALSE)
+check_n<-function(targ, binary = NA, lower = 0.67, upper = 1.5, se_from_n = FALSE, min_snps = 1000, log_file = NULL){
+  if (is.data.frame(targ)) {
+    targ <- data.table::as.data.table(targ)
+  }
+  out <- list(status = 'not_assessable', n_snps_used = 0L,
+              median_n = NA_real_, min_n = NA_real_, max_n = NA_real_,
+              s2 = NA_real_, ratio = NA_real_, implied_neff = NA_real_, implied_sd_y = NA_real_,
+              message = NA_character_)
+  if('N' %in% names(targ)){
+    out$median_n <- median(targ$N, na.rm = TRUE)
+    out$min_n <- min(targ$N, na.rm = TRUE)
+    out$max_n <- max(targ$N, na.rm = TRUE)
+  }
+
+  freq_col <- if('REF.FREQ' %in% names(targ)) 'REF.FREQ' else if('FREQ' %in% names(targ)) 'FREQ' else NA
+  if(isTRUE(se_from_n)){
+    out$message <- 'SE was derived from N (Z-score input), so N cannot be checked against SE.'
+  } else if(is.na(freq_col) || !all(c('N','SE') %in% names(targ))){
+    out$message <- 'N, SE or allele frequency is unavailable, so N cannot be checked against SE.'
+  } else {
+    p <- targ[[freq_col]]
+    keep <- is.finite(targ$SE) & targ$SE > 0 & is.finite(targ$N) & targ$N > 0 &
+            is.finite(p) & p >= 0.05 & p <= 0.95
+    if('INFO' %in% names(targ)) keep <- keep & !is.na(targ$INFO) & targ$INFO >= 0.9
+    if('P' %in% names(targ)) keep <- keep & !is.na(targ$P) & targ$P > 1e-5
+    out$n_snps_used <- sum(keep)
+    if(out$n_snps_used < min_snps){
+      out$message <- paste0('Only ', out$n_snps_used, ' variants were suitable (fewer than ', min_snps, '), so N cannot be checked against SE.')
+    } else {
+      out$s2 <- median(targ$N[keep] * 2 * p[keep] * (1 - p[keep]) * targ$SE[keep]^2)
+      if(isTRUE(binary)){
+        out$ratio <- out$s2 / 4
+        out$implied_neff <- out$median_n / out$ratio
+        if(out$ratio >= lower && out$ratio <= upper){
+          out$status <- 'ok'
+          out$message <- paste0('N is consistent with the effective sample size implied by the SEs (ratio ', signif(out$ratio, 3), ').')
+        } else {
+          out$status <- 'fail'
+          ratio_txt <- paste0('The sample size (median N = ', format(round(out$median_n), big.mark = ',', scientific = FALSE),
+                              ') is ', signif(out$ratio, 2), ' times the effective sample size implied by the standard errors and allele frequencies (about ',
+                              format(round(out$implied_neff), big.mark = ',', scientific = FALSE), '). ')
+          hint <- if(out$ratio < 0.15){
+            'The effect sizes look like they are on the linear (0/1) scale, e.g. from BOLT-LMM or another linear model of a binary trait, rather than log odds ratios.'
+          } else if(out$ratio < lower){
+            'N is too small. A ratio near 0.5 usually means half the effective sample size was supplied (e.g. a NEFFDIV2 or Neff_half column): if so, set that column\'s interpretation to NEFFDIV2.'
+          } else {
+            'N is too large. This usually means the total sample size (cases + controls) was supplied for a GWAS with unequal numbers of cases and controls: give the numbers of cases and controls or an effective sample size (NEFF) column, or set the N type to total and provide the proportion of cases.'
+          }
+          out$message <- paste0(ratio_txt, hint, ' If you are confident N is correct, the sample size check can be skipped.')
+        }
+      } else {
+        out$status <- 'reported'
+        out$implied_sd_y <- sqrt(out$s2)
+        out$message <- paste0('Implied phenotypic SD given N and SE is ', signif(out$implied_sd_y, 3),
+                              ' (close to 1 for a standardised continuous trait).')
+      }
+    }
+  }
+  log_add(log_file = log_file, message = paste0('Sample size check (', out$status, '): ', out$message))
+  return(out)
 }
 
 #' Remove Ambiguous SNPs from Data

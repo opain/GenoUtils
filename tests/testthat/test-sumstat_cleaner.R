@@ -636,3 +636,97 @@ test_that("resolve_ambig_strand cannot resolve an inconsistent strand without di
   expect_equal(attr(res, 'strand_check')$freq_resolution, 'folded')
   expect_equal(res$AMBIG_STRAND_OK, rep(c(TRUE, FALSE), each = 4))
 })
+
+#########
+# Sample size (N): calc_mean_freq, resolve_n, check_n
+#########
+
+test_that("head_interp recognises effective sample size columns", {
+  d <- data.table(SNP = 'rs1', A1 = 'A', A2 = 'G', BETA = 0.1, SE = 0.01, NEFF = 1000, Neff_half = 500)
+  res <- head_interp(d)
+  expect_equal(res$Interpreted[match(c('NEFF','Neff_half'), res$Original)], c('NEF','NEFFDIV2'))
+  # No alias maps to more than one interpreted column
+  expect_false(any(duplicated(unlist(lapply(ss_head_dict, unique)))))
+})
+
+test_that("format_header accepts NEFF with only one of N_CAS / N_CON", {
+  d <- data.table(SNP = paste0('rs', 1:3), A1 = 'A', A2 = 'G', BETA = 0.1, SE = 0.01, P = 0.5, NEFF = 1000, NCASE = 300)
+  expect_silent(format_header(d, log_file = tempfile()))
+})
+
+test_that("calc_mean_freq weights by counts, sampling fraction, or averages", {
+  d <- data.table(FRQ_A = c(0.2, 0.4), FRQ_U = c(0.1, 0.3))
+  expect_equal(calc_mean_freq(d), c(0.15, 0.35))
+  expect_equal(calc_mean_freq(d, sampling = 0.25), c(0.125, 0.325))
+  d2 <- copy(d)[, `:=`(N_CAS = 100, N_CON = 300)]
+  expect_equal(calc_mean_freq(d2, sampling = 0.5), c(0.125, 0.325))
+  expect_null(calc_mean_freq(data.table(FREQ = 0.2)))
+})
+
+test_that("resolve_n prefers NEFF, then NEFFDIV2, then case/control counts, then N", {
+  base <- data.table(SNP = paste0('rs', 1:2), N = c(4000, 4000))
+  expect_equal(resolve_n(copy(base)[, NEF := c(3000, 3000)])$n_source, 'neff_column')
+  r <- resolve_n(copy(base)[, NEFFDIV2 := c(1500, 1500)])
+  expect_equal(r$n_source, 'neffdiv2_column'); expect_equal(r$sumstats$N, c(3000, 3000))
+  r <- resolve_n(copy(base)[, `:=`(N_CAS = 1000, N_CON = 3000)])
+  expect_equal(r$n_source, 'neff_from_counts'); expect_equal(r$sumstats$N, rep(4/(1/1000 + 1/3000), 2))
+  r <- resolve_n(base)
+  expect_equal(r$n_source, 'n_column'); expect_equal(r$sumstats$N, c(4000, 4000))
+  r <- resolve_n(data.table(SNP = 'rs1'), n = 5000)
+  expect_equal(r$n_source, 'user_n'); expect_equal(r$sumstats$N, 5000)
+  expect_error(resolve_n(data.table(SNP = 'rs1')), 'must be provided')
+})
+
+test_that("resolve_n converts total N of a binary trait to effective N", {
+  base <- data.table(SNP = paste0('rs', 1:2), N = c(4000, 4000))
+  r <- resolve_n(base, sampling = 0.25, binary = TRUE, n_type = 'total')
+  expect_equal(r$n_source, 'neff_from_total_and_fraction')
+  expect_equal(r$sumstats$N, rep(4000 * 4 * 0.25 * 0.75, 2))
+  # Effective N or continuous traits are left as supplied
+  expect_equal(resolve_n(base, sampling = 0.25, binary = TRUE, n_type = 'effective')$sumstats$N, c(4000, 4000))
+  expect_equal(resolve_n(base, sampling = 0.25, binary = FALSE, n_type = 'total')$sumstats$N, c(4000, 4000))
+  # User-supplied total N is converted too
+  r <- resolve_n(data.table(SNP = 'rs1'), n = 4000, sampling = 0.5, binary = TRUE, n_type = 'total')
+  expect_equal(r$n_source, 'neff_from_total_and_fraction'); expect_equal(r$sumstats$N, 4000)
+  # Total N without the case fraction cannot be converted
+  expect_error(resolve_n(base, binary = TRUE, n_type = 'total'), 'proportion of cases')
+})
+
+test_that("resolve_n fills variants missing the primary source from the next source", {
+  d <- data.table(SNP = paste0('rs', 1:3), NEF = c(3000, NA, 3000), N = c(4000, 4000, 4000))
+  r <- resolve_n(d)
+  expect_equal(r$n_source, 'neff_column'); expect_equal(r$sumstats$N, c(3000, 4000, 3000))
+})
+
+# Simulated cleaned sumstats whose SEs correspond to an effective sample size of neff
+# (binary, log-odds scale: SE^2 = 4 / (2pq NEFF)) or to N with phenotypic SD sd_y (continuous).
+.n_sim <- function(n_supplied, neff = 20000, binary = TRUE, sd_y = 1, m = 5000){
+  set.seed(1)
+  p <- runif(m, 0.05, 0.95)
+  se <- if(binary) sqrt(4 / (2 * p * (1 - p) * neff)) else sd_y / sqrt(2 * p * (1 - p) * neff)
+  data.table(SNP = paste0('rs', seq_len(m)), REF.FREQ = p, SE = se, BETA = rnorm(m, 0, se), P = runif(m, 1e-4, 1), N = n_supplied)
+}
+
+test_that("check_n passes when N is the effective sample size", {
+  res <- check_n(.n_sim(20000), binary = TRUE)
+  expect_equal(res$status, 'ok')
+  expect_equal(res$ratio, 1, tolerance = 1e-6)
+  expect_equal(res$implied_neff, 20000, tolerance = 1e-6)
+})
+
+test_that("check_n fails for half the effective sample size and for total N of an unbalanced study", {
+  res <- check_n(.n_sim(10000), binary = TRUE)
+  expect_equal(res$status, 'fail'); expect_equal(res$ratio, 0.5, tolerance = 1e-6)
+  expect_match(res$message, 'NEFFDIV2')
+  # 10% cases: total N = NEFF / (4 x 0.1 x 0.9)
+  res <- check_n(.n_sim(20000 / (4 * 0.1 * 0.9)), binary = TRUE)
+  expect_equal(res$status, 'fail'); expect_match(res$message, 'total sample size')
+})
+
+test_that("check_n only reports for continuous or unknown traits, and is not assessable from Z-only input", {
+  res <- check_n(.n_sim(20000, binary = FALSE, sd_y = 2), binary = FALSE)
+  expect_equal(res$status, 'reported'); expect_equal(res$implied_sd_y, 2, tolerance = 1e-6)
+  expect_equal(check_n(.n_sim(10000), binary = NA)$status, 'reported')
+  expect_equal(check_n(.n_sim(10000), binary = TRUE, se_from_n = TRUE)$status, 'not_assessable')
+  expect_equal(check_n(.n_sim(10000, m = 500), binary = TRUE)$status, 'not_assessable')
+})
