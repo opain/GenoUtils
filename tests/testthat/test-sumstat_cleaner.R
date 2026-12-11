@@ -323,6 +323,23 @@ test_that("run sumstat_cleaner.R script with raw_sumstats_2", {
   expect_equal(sumstat_cleaner_output_2$sumstats, cleaned)
 })
 
+test_that("run sumstat_cleaner.R script with raw_sumstats_2 and --n_filter_flag T", {
+  rscript_path <- file.path(Sys.getenv("R_HOME"), "bin", "Rscript")
+  script_path <- system.file("scripts", "sumstat_cleaner.R", package = "GenoUtils")
+  ref_path <- gsub( '22.rds','', system.file("extdata", "ref.chr22.rds", package = "GenoUtils"))
+  tmp_dir<-tempfile(); dir.create(tmp_dir)
+  fwrite(raw_sumstats_2, paste0(tmp_dir, '/raw.txt'), sep=' ', na='NA', row.names=F)
+  system(paste0(rscript_path, " ", script_path ," --sumstats ",tmp_dir, "/raw.txt --ref_chr ",ref_path," --population EUR --munged T --n_filter_flag T --output ", tmp_dir,"/clean"))
+  cleaned<-fread(paste0(tmp_dir,"/clean.gz"))
+  munged<-fread(paste0(tmp_dir,"/clean.munged.sumstats.gz"))
+  sumstat_cleaner_output_2<-readRDS(system.file("extdata", "sumstat_cleaner_output_2.rds", package = "GenoUtils"))
+  # Low-N variants are kept but flagged; the rest match the default (removing) output
+  expect_true(sum(!cleaned$N_OK) > 0)
+  expect_equal(cleaned[N_OK == TRUE][, N_OK := NULL][], sumstat_cleaner_output_2$sumstats)
+  expect_equal(nrow(munged), sum(cleaned$N_OK))
+  expect_match(paste(readLines(paste0(tmp_dir, "/clean.n_check.json")), collapse = ""), paste0('"n_flagged_low_n": ', sum(!cleaned$N_OK)))
+})
+
 test_that("run sumstat_cleaner.R script with raw_sumstats_2 with allele codes in lower case", {
   # Specify location of relevant files
   rscript_path <- file.path(Sys.getenv("R_HOME"), "bin", "Rscript")
@@ -754,6 +771,15 @@ test_that("filter_low_n removes variants with low reported N", {
   # constant N: nothing removed, even if SE varies
   x2 <- .n_sim(20000); x2$SE[low] <- x2$SE[low] * 2
   expect_equal(nrow(filter_low_n(x2)), nrow(x2))
+})
+
+test_that("filter_low_n with flag = TRUE keeps variants and marks low N in N_OK", {
+  x <- .n_sim(20000); low <- 1:500
+  x$N[low] <- 10000
+  out <- filter_low_n(x, flag = TRUE)
+  expect_equal(nrow(out), nrow(x))
+  expect_equal(which(!out$N_OK), low)
+  expect_true(all(filter_low_n(.n_sim(20000), flag = TRUE)$N_OK))
 })
 
 test_that("use_implied_neff replaces N with bounded per-variant implied NEFF", {

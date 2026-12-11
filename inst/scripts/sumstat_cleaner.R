@@ -28,8 +28,12 @@ option_list = list(
               help="The N check warns below this ratio [optional]"),
   make_option("--n_warn_upper", action="store", default=1.5, type='numeric',
               help="The N check warns above this ratio [optional]"),
+  make_option("--n_check_stop", action="store", default=TRUE, type='logical',
+              help="Stop when the N check fails. With F, a failed check is reported as a warning, e.g. when no analyses that depend on N will be run [optional]"),
   make_option("--n_filter", action="store", default=TRUE, type='logical',
               help="Remove variants with N < 0.67 x its 90th percentile (Prive et al. 2022) [optional]"),
+  make_option("--n_filter_flag", action="store", default=FALSE, type='logical',
+              help="With --n_filter: keep low-N variants in the cleaned sumstats, marked N_OK = FALSE, instead of removing them. They are still removed from the munged sumstats [optional]"),
   make_option("--n_implied", action="store", default=FALSE, type='logical',
               help="Binary traits: replace N with the effective sample size implied by SE (bounded to 0.5-1.1 x its 80th percentile) [optional]"),
   make_option("--info", action="store", default=0.9, type='numeric',
@@ -321,13 +325,22 @@ if(isTRUE(opt$n_implied) && !use_implied){
 # With the implied effective sample size, a misspecified N no longer matters, unless the
 # effects are not log odds ratios (ratio < 0.15), which the implied value cannot correct.
 n_fail <- identical(n_check$status, 'fail') && !(use_implied && isTRUE(n_check$ratio >= 0.15))
+if(n_fail && !isTRUE(opt$n_check_stop)){
+  n_fail <- FALSE
+  n_check$status <- 'warn'
+  n_check$check_failed <- TRUE
+  n_check$message <- paste0(n_check$message, ' This is reported as a warning rather than an error because the requested analyses do not depend on the sample size.')
+  log_add(log_file = log_file, message = 'Sample size check failure reported as a warning (--n_check_stop F).')
+}
 
 n_removed_low_n <- 0L
+n_flagged_low_n <- 0L
 if(!n_fail && isTRUE(opt$n_filter)){
   gd_ids0 <- GWAS$GD_ROWID
-  GWAS <- filter_low_n(targ = GWAS, log_file = log_file)
+  GWAS <- filter_low_n(targ = GWAS, flag = isTRUE(opt$n_filter_flag), log_file = log_file)
   gd_record(gd_ids0, GWAS$GD_ROWID, 'n_outlier')
   n_removed_low_n <- length(gd_ids0) - nrow(GWAS)
+  if('N_OK' %in% names(GWAS)) n_flagged_low_n <- sum(!GWAS$N_OK)
 }
 if(!n_fail && use_implied){
   GWAS <- use_implied_neff(targ = GWAS, log_file = log_file)
@@ -335,7 +348,8 @@ if(!n_fail && use_implied){
 }
 
 n_check <- c(list(n_source = n_source, binary = opt$binary, n_type = opt$n_type, sampling = opt$sampling,
-                  n_implied = use_implied, n_removed_low_n = n_removed_low_n), n_check)
+                  n_implied = use_implied, n_removed_low_n = n_removed_low_n,
+                  n_flagged_low_n = n_flagged_low_n), n_check)
 if(use_implied && !n_fail){
   n_check$median_n <- median(GWAS$N, na.rm = TRUE)
   n_check$min_n <- min(GWAS$N, na.rm = TRUE)
@@ -467,7 +481,9 @@ if(!is.null(strand_check)){
 # Z-score format required by LDSC and FUSION
 
 if(isTRUE(opt$munged)){
-  munged <- GWAS[, list(CHR, SNP, BP, A1, A2, Z = BETA/SE, N)]
+  # Low-N variants flagged by --n_filter_flag are excluded from the munged copies (LDSC, FUSION)
+  munged <- if('N_OK' %in% names(GWAS)) GWAS[GWAS$N_OK %in% TRUE] else GWAS
+  munged <- munged[, list(CHR, SNP, BP, A1, A2, Z = BETA/SE, N)]
 
   if(file.exists(paste0(opt$output,'.munged.sumstats.gz'))){
     system(paste0('rm ',opt$output,'.munged.sumstats.gz'))

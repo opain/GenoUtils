@@ -601,13 +601,16 @@ check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.8, w
 #' Removes variants whose reported sample size (N) is below `frac` times its `q` quantile,
 #' following Prive et al. (2022): by default, less than 0.67 times the 90th percentile. This
 #' removes variants analysed in only a subset of the cohorts of a meta-analysis. Nothing is
-#' removed when N is the same for every variant.
+#' removed when N is the same for every variant. With `flag = TRUE`, variants are kept and a
+#' logical `N_OK` column marks those with sufficient N instead, so that only the analyses that
+#' need a consistent sample size across variants can exclude them.
 #'
 #' @param targ A data frame of GWAS summary statistics with `N`.
 #' @param frac,q Variants with N < frac x quantile(N, q) are removed.
+#' @param flag Add an `N_OK` column instead of removing variants.
 #' @param log_file Optional; path to a log file where messages will be recorded.
 #'
-#' @return The filtered data frame.
+#' @return The filtered data frame (or, with `flag = TRUE`, the data frame with `N_OK`).
 #' @export
 #'
 #' @import data.table
@@ -615,16 +618,23 @@ check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.8, w
 #'
 #' @examples
 #' filtered_data <- filter_low_n(clean_sumstats_1)
-filter_low_n<-function(targ, frac = 0.67, q = 0.9, log_file = NULL){
+filter_low_n<-function(targ, frac = 0.67, q = 0.9, flag = FALSE, log_file = NULL){
   if (is.data.frame(targ)) {
     targ <- data.table::as.data.table(targ)
   }
   if(!('N' %in% names(targ)) || length(unique(targ$N[!is.na(targ$N)])) < 2){
-    log_add(log_file = log_file, message = 'N is the same for every variant, so no variants were removed for low sample size.')
+    log_add(log_file = log_file, message = paste0('N is the same for every variant, so no variants were ', if(flag) 'flagged' else 'removed', ' for low sample size.'))
+    if(flag) targ$N_OK <- TRUE
     return(targ)
   }
   thresh <- frac * unname(quantile(targ$N, q, na.rm = TRUE))
-  targ <- targ[!is.na(targ$N) & targ$N >= thresh,]
+  ok <- !is.na(targ$N) & targ$N >= thresh
+  if(flag){
+    targ$N_OK <- ok
+    log_add(log_file = log_file, message = paste0(sum(!ok), ' variants with N < ', frac, ' x its ', 100*q, 'th percentile (', signif(thresh, 4), ') were flagged (N_OK = FALSE) but retained.'))
+    return(targ)
+  }
+  targ <- targ[ok,]
   log_add(log_file = log_file, message = paste0('After removal of variants with N < ', frac, ' x its ', 100*q, 'th percentile (', signif(thresh, 4), '), ', nrow(targ), ' variants remain.'))
   return(targ)
 }
