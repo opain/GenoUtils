@@ -329,7 +329,7 @@ if(n_fail && !isTRUE(opt$n_check_stop)){
   n_fail <- FALSE
   n_check$status <- 'warn'
   n_check$check_failed <- TRUE
-  n_check$message <- paste0(n_check$message, ' This is reported as a warning rather than an error because the requested analyses do not depend on the sample size.')
+  n_check$message <- paste0(sub(' Alternatively, use the effective sample size estimated from the standard errors, or skip the sample size check if you are confident N is correct.', '', n_check$message, fixed = TRUE), ' This is reported as a warning rather than an error because the requested analyses do not depend on the sample size.')
   log_add(log_file = log_file, message = 'Sample size check failure reported as a warning (--n_check_stop F).')
 }
 
