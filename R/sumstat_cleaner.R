@@ -391,7 +391,8 @@ neff<-function(ncas, ncon){
 #' Sets the `N` column used downstream, preferring the effective sample size (NEFF) for
 #' case-control GWAS. The first source present is used and the others are ignored: an `NEFF`
 #' (effective N) column; an `NEFFDIV2` (half effective N) column, doubled; `N_CAS` and `N_CON`,
-#' converted per variant with `neff()`; an `N` column, or `n` when no column is present. For a
+#' converted per variant with `neff()` (with an `N` column, one of `N_CAS` or `N_CON` is enough: the
+#' other is N minus it); an `N` column, or `n` when no column is present. For a
 #' binary trait whose N is the total sample size (`binary = TRUE`, `n_type = 'total'`), N is
 #' converted to the effective sample size using the proportion of cases (`sampling`):
 #' N x 4 x sampling x (1 - sampling). Variants missing the chosen source are left with a missing N.
@@ -423,7 +424,18 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
   cand <- list()
   if('NEFF' %in% nm) cand$neff_column <- as.numeric(sumstats$NEFF)
   if('NEFFDIV2' %in% nm) cand$neffdiv2_column <- 2 * as.numeric(sumstats$NEFFDIV2)
-  if(all(c('N_CAS','N_CON') %in% nm)) cand$neff_from_counts <- neff(as.numeric(sumstats$N_CAS), as.numeric(sumstats$N_CON))
+  # Case and control counts; with the total N (N column), a missing count is N minus the other
+  n_cas <- if('N_CAS' %in% nm) as.numeric(sumstats$N_CAS) else NULL
+  n_con <- if('N_CON' %in% nm) as.numeric(sumstats$N_CON) else NULL
+  counts_derived <- NA_character_
+  if('N' %in% nm && xor(is.null(n_cas), is.null(n_con))){
+    if(is.null(n_con)){ n_con <- as.numeric(sumstats$N) - n_cas; counts_derived <- 'N_CON' }
+    else { n_cas <- as.numeric(sumstats$N) - n_con; counts_derived <- 'N_CAS' }
+  }
+  if(!is.null(n_cas) && !is.null(n_con)){
+    ok <- is.finite(n_cas) & is.finite(n_con) & n_cas > 0 & n_con > 0
+    cand$neff_from_counts <- ifelse(ok, neff(n_cas, n_con), NA_real_)
+  }
   if('N' %in% nm){
     cand$n_column <- as.numeric(sumstats$N)
   } else if(!na_val(n)){
@@ -455,6 +467,9 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
                 n_column = 'the N column',
                 user_n = 'the sample size provided by the user')
   log_add(log_file = log_file, message = paste0('Sample size (N) is ', src_desc[[n_source]], '.'))
+  if(n_source == 'neff_from_counts' && !is.na(counts_derived)){
+    log_add(log_file = log_file, message = paste0(counts_derived, ' was calculated as the total sample size (N) minus ', setdiff(c('N_CAS','N_CON'), counts_derived), '.'))
+  }
   if(length(cand) > 1){
     log_add(log_file = log_file, message = paste0('Other sample size sources ignored: ', paste(names(cand)[-1], collapse = ', '), '.'))
   }

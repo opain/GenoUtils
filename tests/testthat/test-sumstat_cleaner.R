@@ -714,6 +714,16 @@ test_that("resolve_n converts total N of a binary trait to effective N", {
   expect_error(resolve_n(base, binary = TRUE, n_type = 'total'), 'proportion of cases')
 })
 
+test_that("resolve_n derives the missing case or control count from the total N", {
+  r <- resolve_n(data.table(SNP = paste0('rs', 1:3), N = c(4000, 4000, 1000), N_CAS = c(1000, NA, 1000)))
+  expect_equal(r$n_source, 'neff_from_counts')
+  expect_equal(r$sumstats$N, c(4/(1/1000 + 1/3000), NA, NA))
+  r <- resolve_n(data.table(SNP = 'rs1', N = 4000, N_CON = 3000))
+  expect_equal(r$n_source, 'neff_from_counts'); expect_equal(r$sumstats$N, 4/(1/1000 + 1/3000))
+  # A count without N is not enough
+  expect_equal(resolve_n(data.table(SNP = 'rs1', N_CAS = 1000), n = 4000)$n_source, 'user_n')
+})
+
 test_that("resolve_n uses only the first source, leaving its missing values missing", {
   d <- data.table(SNP = paste0('rs', 1:3), NEFF = c(3000, NA, 3000), N = c(4000, 4000, 4000))
   r <- resolve_n(d)
