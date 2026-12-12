@@ -205,9 +205,9 @@ ss_head_dict<-list(
     "N_CTRLS",
     "NCTRLS"
   ),
-  NEF = c(
-    "NEF",
+  NEFF = c(
     "NEFF",
+    "NEF",
     "N_EFF",
     "NEFFECTIVE",
     "N_EFFECTIVE",

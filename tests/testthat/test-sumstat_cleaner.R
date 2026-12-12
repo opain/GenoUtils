@@ -665,7 +665,8 @@ test_that("resolve_ambig_strand cannot resolve an inconsistent strand without di
 test_that("head_interp recognises effective sample size columns", {
   d <- data.table(SNP = 'rs1', A1 = 'A', A2 = 'G', BETA = 0.1, SE = 0.01, NEFF = 1000, Neff_half = 500)
   res <- head_interp(d)
-  expect_equal(res$Interpreted[match(c('NEFF','Neff_half'), res$Original)], c('NEF','NEFFDIV2'))
+  expect_equal(res$Interpreted[match(c('NEFF','Neff_half'), res$Original)], c('NEFF','NEFFDIV2'))
+  res <- head_interp(data.table(SNP = 'rs1', NEF = 1000)); expect_equal(res$Interpreted[res$Original == 'NEF'], 'NEFF')
   # No alias maps to more than one interpreted column
   expect_false(any(duplicated(unlist(lapply(ss_head_dict, unique)))))
 })
@@ -686,7 +687,7 @@ test_that("calc_mean_freq weights by counts, sampling fraction, or averages", {
 
 test_that("resolve_n prefers NEFF, then NEFFDIV2, then case/control counts, then N", {
   base <- data.table(SNP = paste0('rs', 1:2), N = c(4000, 4000))
-  expect_equal(resolve_n(copy(base)[, NEF := c(3000, 3000)])$n_source, 'neff_column')
+  expect_equal(resolve_n(copy(base)[, NEFF := c(3000, 3000)])$n_source, 'neff_column')
   r <- resolve_n(copy(base)[, NEFFDIV2 := c(1500, 1500)])
   expect_equal(r$n_source, 'neffdiv2_column'); expect_equal(r$sumstats$N, c(3000, 3000))
   r <- resolve_n(copy(base)[, `:=`(N_CAS = 1000, N_CON = 3000)])
@@ -713,10 +714,16 @@ test_that("resolve_n converts total N of a binary trait to effective N", {
   expect_error(resolve_n(base, binary = TRUE, n_type = 'total'), 'proportion of cases')
 })
 
-test_that("resolve_n fills variants missing the primary source from the next source", {
-  d <- data.table(SNP = paste0('rs', 1:3), NEF = c(3000, NA, 3000), N = c(4000, 4000, 4000))
+test_that("resolve_n uses only the first source, leaving its missing values missing", {
+  d <- data.table(SNP = paste0('rs', 1:3), NEFF = c(3000, NA, 3000), N = c(4000, 4000, 4000))
   r <- resolve_n(d)
-  expect_equal(r$n_source, 'neff_column'); expect_equal(r$sumstats$N, c(3000, 4000, 3000))
+  expect_equal(r$n_source, 'neff_column'); expect_equal(r$sumstats$N, c(3000, NA, 3000))
+  # A typed N is not used when the file has an N column
+  r <- resolve_n(data.table(SNP = 'rs1', N = NA_real_), n = 5000)
+  expect_equal(r$n_source, 'n_column'); expect_true(is.na(r$sumstats$N))
+  # Total N is not converted when a better source is present
+  r <- resolve_n(data.table(SNP = 'rs1', N_CAS = 1000, N_CON = 3000, N = 4000), sampling = 0.25, binary = TRUE, n_type = 'total')
+  expect_equal(r$n_source, 'neff_from_counts'); expect_equal(r$sumstats$N, 3000)
 })
 
 # Simulated cleaned sumstats whose SEs correspond to an effective sample size of neff

@@ -32,12 +32,12 @@ A list with `sumstats` (with an `N` column) and `n_source`, one of 'neff_column'
 }
 \description{
 Sets the `N` column used downstream, preferring the effective sample size (NEFF) for
-case-control GWAS. Sources are used in this order: an `NEF` (effective N) column; an
-`NEFFDIV2` (half effective N) column, doubled; `N_CAS` and `N_CON`, converted per variant
-with `neff()`; an `N` column, or `n` when no column is present. For a binary trait whose N
-is the total sample size (`binary = TRUE`, `n_type = 'total'`), N is converted to the
-effective sample size using the proportion of cases (`sampling`): N x 4 x sampling x (1 - sampling).
-Variants missing the primary source take the next available source.
+case-control GWAS. The first source present is used and the others are ignored: an `NEFF`
+(effective N) column; an `NEFFDIV2` (half effective N) column, doubled; `N_CAS` and `N_CON`,
+converted per variant with `neff()`; an `N` column, or `n` when no column is present. For a
+binary trait whose N is the total sample size (`binary = TRUE`, `n_type = 'total'`), N is
+converted to the effective sample size using the proportion of cases (`sampling`):
+N x 4 x sampling x (1 - sampling). Variants missing the chosen source are left with a missing N.
 }
 \examples{
 res <- resolve_n(data.frame(SNP = 'rs1', N_CAS = 1000, N_CON = 3000))

@@ -32,7 +32,7 @@ head_interp<-function(sub_ss){
   int_header[!(toupper(int_header) %in% unlist(ss_head_dict))]<-NA
 
   # For columns interpreted as numeric fields, check values are actually numeric
-  numeric_fields <- c('CHR','BP','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO')
+  numeric_fields <- c('CHR','BP','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEFF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO')
   non_numeric_cols <- character(0)
   for(j in seq_along(int_header)){
     if(!is.na(int_header[j]) && int_header[j] %in% numeric_fields){
@@ -77,7 +77,7 @@ head_interp<-function(sub_ss){
   header_interp$Keep<-as.character(header_interp$Keep)
 
   # Insert description of each column after interpretation
-  header_labels<-data.frame(Interpreted=c('SNP','CHR','BP','A1','A2','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO'),
+  header_labels<-data.frame(Interpreted=c('SNP','CHR','BP','A1','A2','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEFF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO'),
                             Description=c("RSID for variant",
                                           "Chromosome number",
                                           "Base pair position",
@@ -158,7 +158,7 @@ format_header<-function(sumstats, log_file = NULL){
     messages <- c(messages, "Error: Either SNP, or CHR and BP, must be present.")
     error<-T
   }
-  if(any(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) & sum(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) == 1 & !any(c('N','NEF','NEFFDIV2') %in% header_interpretation$Interpreted)){
+  if(any(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) & sum(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) == 1 & !any(c('N','NEFF','NEFFDIV2') %in% header_interpretation$Interpreted)){
     messages <- c(messages, "Error: Either N, NEFF, or both N_CAS and N_CON must be present.")
     error<-T
   }
@@ -389,12 +389,12 @@ neff<-function(ncas, ncon){
 #' Resolve the sample size (N) column
 #'
 #' Sets the `N` column used downstream, preferring the effective sample size (NEFF) for
-#' case-control GWAS. Sources are used in this order: an `NEF` (effective N) column; an
-#' `NEFFDIV2` (half effective N) column, doubled; `N_CAS` and `N_CON`, converted per variant
-#' with `neff()`; an `N` column, or `n` when no column is present. For a binary trait whose N
-#' is the total sample size (`binary = TRUE`, `n_type = 'total'`), N is converted to the
-#' effective sample size using the proportion of cases (`sampling`): N x 4 x sampling x (1 - sampling).
-#' Variants missing the primary source take the next available source.
+#' case-control GWAS. The first source present is used and the others are ignored: an `NEFF`
+#' (effective N) column; an `NEFFDIV2` (half effective N) column, doubled; `N_CAS` and `N_CON`,
+#' converted per variant with `neff()`; an `N` column, or `n` when no column is present. For a
+#' binary trait whose N is the total sample size (`binary = TRUE`, `n_type = 'total'`), N is
+#' converted to the effective sample size using the proportion of cases (`sampling`):
+#' N x 4 x sampling x (1 - sampling). Variants missing the chosen source are left with a missing N.
 #'
 #' @param sumstats A data frame of GWAS summary statistics with interpreted column names.
 #' @param n Optional; sample size used when the sumstats contain no sample size column.
@@ -421,7 +421,7 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
 
   # Candidate per-variant sample sizes, in order of preference
   cand <- list()
-  if('NEF' %in% nm) cand$neff_column <- as.numeric(sumstats$NEF)
+  if('NEFF' %in% nm) cand$neff_column <- as.numeric(sumstats$NEFF)
   if('NEFFDIV2' %in% nm) cand$neffdiv2_column <- 2 * as.numeric(sumstats$NEFFDIV2)
   if(all(c('N_CAS','N_CON') %in% nm)) cand$neff_from_counts <- neff(as.numeric(sumstats$N_CAS), as.numeric(sumstats$N_CON))
   if('N' %in% nm){
@@ -434,29 +434,18 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
     stop("N (sample size) information must be provided.\n", call. = FALSE)
   }
 
-  # Total N of a binary trait -> effective N, using the proportion of cases
-  if(isTRUE(binary) && identical(n_type, 'total') && any(c('n_column','user_n') %in% names(cand))){
-    if(na_val(sampling) || !(sampling > 0 && sampling < 1)){
-      if(!any(c('neff_column','neffdiv2_column','neff_from_counts') %in% names(cand))){
-        msg <- 'The sample size is the total N of a binary trait, but the proportion of cases was not provided, so the effective sample size cannot be calculated.'
-        log_add(log_file = log_file, message = paste0('ERROR: ', msg))
-        stop(msg, call. = FALSE)
-      }
-    } else {
-      key <- intersect(c('n_column','user_n'), names(cand))
-      cand[['neff_from_total_and_fraction']] <- cand[[key]] * 4 * sampling * (1 - sampling)
-      cand[[key]] <- NULL
-    }
-  }
-
-  # Coalesce: primary source, with missing values filled from the next available source
   n_source <- names(cand)[1]
   N <- cand[[1]]
-  n_missing_primary <- sum(!is.finite(N))
-  for(k in names(cand)[-1]){
-    fill <- !is.finite(N)
-    if(!any(fill)) break
-    N[fill] <- cand[[k]][fill]
+
+  # Total N of a binary trait -> effective N, using the proportion of cases
+  if(isTRUE(binary) && identical(n_type, 'total') && n_source %in% c('n_column','user_n')){
+    if(na_val(sampling) || !(sampling > 0 && sampling < 1)){
+      msg <- 'The sample size is the total N of a binary trait, but the proportion of cases was not provided, so the effective sample size cannot be calculated.'
+      log_add(log_file = log_file, message = paste0('ERROR: ', msg))
+      stop(msg, call. = FALSE)
+    }
+    N <- N * 4 * sampling * (1 - sampling)
+    n_source <- 'neff_from_total_and_fraction'
   }
 
   src_desc <- c(neff_column = 'the effective sample size (NEFF) column',
@@ -466,8 +455,8 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
                 n_column = 'the N column',
                 user_n = 'the sample size provided by the user')
   log_add(log_file = log_file, message = paste0('Sample size (N) is ', src_desc[[n_source]], '.'))
-  if(n_missing_primary > 0 && length(cand) > 1){
-    log_add(log_file = log_file, message = paste0(n_missing_primary, ' variants missing this were given the next available sample size source (', paste(names(cand)[-1], collapse = ', '), ').'))
+  if(length(cand) > 1){
+    log_add(log_file = log_file, message = paste0('Other sample size sources ignored: ', paste(names(cand)[-1], collapse = ', '), '.'))
   }
 
   sumstats$N <- N

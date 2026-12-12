@@ -17,7 +17,7 @@ option_list = list(
   make_option("--binary", action="store", default=NA, type='logical',
               help="T for a binary (case-control) trait, F for continuous [optional]"),
   make_option("--n_type", action="store", default='unknown', type='character',
-              help="What the N column or --n represents for a binary trait: effective, total or unknown. With total and --sampling, N is converted to the effective sample size [optional]"),
+              help="What the N column or --n represents for a binary trait: effective, total or unknown (used as supplied). With total and --sampling, N is converted to the effective sample size [optional]"),
   make_option("--n_check", action="store", default=TRUE, type='logical',
               help="Check N against the effective sample size implied by SE, allele frequency and INFO (Prive et al. 2022). For a binary trait, the script stops if the ratio is outside --n_check_lower to --n_check_upper and warns outside --n_warn_lower to --n_warn_upper. Writes <output>.n_check.json [optional]"),
   make_option("--n_check_lower", action="store", default=0.6, type='numeric',
@@ -185,6 +185,19 @@ gd_record <- function(ids_before, ids_after, reason){
   if(length(dropped) > 0){
     gd_removed[[length(gd_removed) + 1]] <<- data.table(GD_ROWID = dropped, reason = reason)
   }
+}
+
+#####
+# Remove variants with missing N
+#####
+
+gd_ids0 <- GWAS$GD_ROWID
+GWAS <- GWAS[is.finite(GWAS$N),]
+gd_record(gd_ids0, GWAS$GD_ROWID, 'missing_n')
+log_add(log_file = log_file, message = paste0('After removal of variants with missing N, ', nrow(GWAS), ' variants remain.'))
+if(nrow(GWAS) == 0){
+  log_add(log_file = log_file, message = 'ERROR: No variants have a sample size (N).')
+  stop('No variants have a sample size (N).', call. = FALSE)
 }
 
 #####
