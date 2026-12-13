@@ -581,7 +581,7 @@ check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.7, w
         }
         if(out$ratio < lower || out$ratio > upper){
           out$status <- 'fail'
-          out$message <- paste0(ratio_txt, hint, ' Alternatively, use the effective sample size estimated from the standard errors, or skip the sample size check if you are confident N is correct.')
+          out$message <- paste0(ratio_txt, hint, ' If you are confident N is correct, skip the sample size check.')
         } else if(out$ratio < warn_lower || out$ratio > warn_upper){
           out$status <- 'warn'
           out$message <- paste0(ratio_txt, 'This is a warning only: ratios this far from 1 occur with a correct N, but N may be misspecified, and SNP-heritability estimates scale with 1/N. ',
