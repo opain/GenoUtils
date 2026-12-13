@@ -768,6 +768,13 @@ test_that("check_n warns for moderate inconsistency (e.g. related individuals, 1
   res <- check_n(.n_sim(36000), binary = TRUE)
   expect_equal(res$status, 'warn'); expect_equal(res$ratio, 1.8, tolerance = 1e-6)
   expect_equal(check_n(.n_sim(36000), binary = TRUE, warn_upper = 2)$status, 'ok')
+  expect_match(res$message, 'total number of cases and controls')
+})
+
+test_that("check_n accepts a ratio of 0.78 (e.g. a meta-analysis) and warns at 0.65", {
+  expect_equal(check_n(.n_sim(15600), binary = TRUE)$status, 'ok')
+  res <- check_n(.n_sim(13000), binary = TRUE)
+  expect_equal(res$status, 'warn'); expect_match(res$message, 'not a fraction of it')
 })
 
 test_that("check_n uses FREQ over REF.FREQ and corrects for INFO", {

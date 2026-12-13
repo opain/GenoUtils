@@ -24,7 +24,7 @@ option_list = list(
               help="The N check fails below this ratio [optional]"),
   make_option("--n_check_upper", action="store", default=3, type='numeric',
               help="The N check fails above this ratio [optional]"),
-  make_option("--n_warn_lower", action="store", default=0.8, type='numeric',
+  make_option("--n_warn_lower", action="store", default=0.7, type='numeric',
               help="The N check warns below this ratio [optional]"),
   make_option("--n_warn_upper", action="store", default=1.5, type='numeric',
               help="The N check warns above this ratio [optional]"),

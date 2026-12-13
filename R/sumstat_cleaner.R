@@ -511,9 +511,10 @@ implied_neff<-function(targ){
 #' ratio is the 20th percentile, across common variants (MAF >= 0.05), of N / implied NEFF;
 #' when N is the same for every variant this is N divided by the 80th percentile of implied
 #' NEFF, the global effective sample size estimate of Prive et al. For a binary trait (log odds
-#' ratios) the ratio is about 1 when N is the effective sample size; related individuals,
-#' SAIGE, heterogeneous meta-analyses and a single maximum N typically give 1.1-1.6, and
-#' linear mixed models (e.g. BOLT-LMM) slightly below 1. The check fails outside
+#' ratios) the ratio is about 1 when N is the effective sample size. GWAS with a correct N
+#' commonly give 0.7-1.5, e.g. meta-analyses (whose reported effective N can be below or
+#' above the SE-implied value), related individuals, SAIGE, a single maximum N, or linear
+#' mixed models (e.g. BOLT-LMM, slightly below 1). The check fails outside
 #' `lower`-`upper` (e.g. about 0.5 for half the effective N, or the total N of a biobank GWAS
 #' of a rare disease) and warns outside `warn_lower`-`warn_upper`. For other traits only the
 #' implied phenotypic standard deviation is reported.
@@ -536,7 +537,7 @@ implied_neff<-function(targ){
 #'
 #' @examples
 #' res <- check_n(clean_sumstats_1, binary = FALSE)
-check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.8, warn_upper = 1.5,
+check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.7, warn_upper = 1.5,
                   se_from_n = FALSE, min_snps = 1000, log_file = NULL){
   if (is.data.frame(targ)) {
     targ <- data.table::as.data.table(targ)
@@ -583,7 +584,9 @@ check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.8, w
           out$message <- paste0(ratio_txt, hint, ' Alternatively, use the effective sample size estimated from the standard errors, or skip the sample size check if you are confident N is correct.')
         } else if(out$ratio < warn_lower || out$ratio > warn_upper){
           out$status <- 'warn'
-          out$message <- paste0(ratio_txt, 'Ratios of 1.1-1.6 are common for meta-analyses and biobank GWAS with related individuals, and slightly below 1 for linear mixed models, but N may be misspecified: SNP-heritability estimates scale with 1/N.')
+          out$message <- paste0(ratio_txt, 'This is a warning only: ratios this far from 1 occur with a correct N, but N may be misspecified, and SNP-heritability estimates scale with 1/N. ',
+                                if(out$ratio < 1) 'If N is the effective sample size, check it is not a fraction of it (e.g. half).'
+                                else 'If N is the total number of cases and controls rather than the effective sample size, give the numbers of cases and controls or an effective sample size (NEFF) column.')
         } else {
           out$status <- 'ok'
           out$message <- paste0('N is consistent with the effective sample size implied by the SEs (ratio ', signif(out$ratio, 3), ').')
