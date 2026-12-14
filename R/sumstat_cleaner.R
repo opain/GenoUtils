@@ -1391,7 +1391,7 @@ discord_maf<-function(targ, thresh, log_file = NULL, plot_file = NA, max_drop_fr
     targ$diff <- diff_unfolded
     targ <- targ[is.na(targ$diff) | targ$diff < thresh, ]
     targ$diff <- NULL
-    log_add(log_file = log_file, message = paste0('After removal of SNPs with absolute MAF difference of < ', thresh, ', ', nrow(targ), ' variants remain.'))
+    log_add(log_file = log_file, message = paste0('After removal of SNPs with absolute MAF difference of >= ', thresh, ', ', nrow(targ), ' variants remain.'))
     return(targ)
   }
 
