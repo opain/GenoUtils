@@ -9,7 +9,7 @@ check_n(
   binary = NA,
   lower = 0.6,
   upper = 3,
-  warn_lower = 0.8,
+  warn_lower = 0.7,
   warn_upper = 1.5,
   se_from_n = FALSE,
   min_snps = 1000,
@@ -42,9 +42,10 @@ allele frequencies and INFO scores (`implied_neff()`), following Prive et al. (2
 ratio is the 20th percentile, across common variants (MAF >= 0.05), of N / implied NEFF;
 when N is the same for every variant this is N divided by the 80th percentile of implied
 NEFF, the global effective sample size estimate of Prive et al. For a binary trait (log odds
-ratios) the ratio is about 1 when N is the effective sample size; related individuals,
-SAIGE, heterogeneous meta-analyses and a single maximum N typically give 1.1-1.6, and
-linear mixed models (e.g. BOLT-LMM) slightly below 1. The check fails outside
+ratios) the ratio is about 1 when N is the effective sample size. GWAS with a correct N
+commonly give 0.7-1.5, e.g. meta-analyses (whose reported effective N can be below or
+above the SE-implied value), related individuals, SAIGE, a single maximum N, or linear
+mixed models (e.g. BOLT-LMM, slightly below 1). The check fails outside
 `lower`-`upper` (e.g. about 0.5 for half the effective N, or the total N of a biobank GWAS
 of a rare disease) and warns outside `warn_lower`-`warn_upper`. For other traits only the
 implied phenotypic standard deviation is reported.

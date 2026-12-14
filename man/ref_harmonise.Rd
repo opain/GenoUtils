@@ -18,7 +18,10 @@ ref_harmonise(targ, ref_rds, population, log_file = NULL, chr = 1:22)
 \item{chr}{An optional numeric vector indicating chromosomes to be processed.}
 }
 \value{
-A harmonized data frame of target SNP data.
+A harmonized data frame of target SNP data, with attribute 'strand_flip': a list of
+  n_flipped and n_nonambig_matched (strand-flip counts among matched non-ambiguous variants) and
+  flipped (a logical per returned row, TRUE where the alleles were complemented to match the
+  reference), used by \code{resolve_ambig_strand}.
 }
 \description{
 This function harmonizes target SNP data with reference SNP data by alleles, and either chromosome and base pair, or SNP ID. It accounts for strand flips between the reference and target.

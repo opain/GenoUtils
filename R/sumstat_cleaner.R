@@ -32,7 +32,7 @@ head_interp<-function(sub_ss){
   int_header[!(toupper(int_header) %in% unlist(ss_head_dict))]<-NA
 
   # For columns interpreted as numeric fields, check values are actually numeric
-  numeric_fields <- c('CHR','BP','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO')
+  numeric_fields <- c('CHR','BP','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEFF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO')
   non_numeric_cols <- character(0)
   for(j in seq_along(int_header)){
     if(!is.na(int_header[j]) && int_header[j] %in% numeric_fields){
@@ -77,7 +77,7 @@ head_interp<-function(sub_ss){
   header_interp$Keep<-as.character(header_interp$Keep)
 
   # Insert description of each column after interpretation
-  header_labels<-data.frame(Interpreted=c('SNP','CHR','BP','A1','A2','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO'),
+  header_labels<-data.frame(Interpreted=c('SNP','CHR','BP','A1','A2','P','OR','BETA','Z','SE','N','N_CAS','N_CON','NEFF','NEFFDIV2','FREQ','FRQ_A','FRQ_U','INFO'),
                             Description=c("RSID for variant",
                                           "Chromosome number",
                                           "Base pair position",
@@ -158,7 +158,7 @@ format_header<-function(sumstats, log_file = NULL){
     messages <- c(messages, "Error: Either SNP, or CHR and BP, must be present.")
     error<-T
   }
-  if(any(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) & sum(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) == 1 & !any(c('N','NEF','NEFFDIV2') %in% header_interpretation$Interpreted)){
+  if(any(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) & sum(c('N_CAS','N_CON') %in% header_interpretation$Interpreted) == 1 & !any(c('N','NEFF','NEFFDIV2') %in% header_interpretation$Interpreted)){
     messages <- c(messages, "Error: Either N, NEFF, or both N_CAS and N_CON must be present.")
     error<-T
   }
@@ -389,12 +389,13 @@ neff<-function(ncas, ncon){
 #' Resolve the sample size (N) column
 #'
 #' Sets the `N` column used downstream, preferring the effective sample size (NEFF) for
-#' case-control GWAS. Sources are used in this order: an `NEF` (effective N) column; an
-#' `NEFFDIV2` (half effective N) column, doubled; `N_CAS` and `N_CON`, converted per variant
-#' with `neff()`; an `N` column, or `n` when no column is present. For a binary trait whose N
-#' is the total sample size (`binary = TRUE`, `n_type = 'total'`), N is converted to the
-#' effective sample size using the proportion of cases (`sampling`): N x 4 x sampling x (1 - sampling).
-#' Variants missing the primary source take the next available source.
+#' case-control GWAS. The first source present is used and the others are ignored: an `NEFF`
+#' (effective N) column; an `NEFFDIV2` (half effective N) column, doubled; `N_CAS` and `N_CON`,
+#' converted per variant with `neff()` (with an `N` column, one of `N_CAS` or `N_CON` is enough: the
+#' other is N minus it); an `N` column, or `n` when no column is present. For a
+#' binary trait whose N is the total sample size (`binary = TRUE`, `n_type = 'total'`), N is
+#' converted to the effective sample size using the proportion of cases (`sampling`):
+#' N x 4 x sampling x (1 - sampling). Variants missing the chosen source are left with a missing N.
 #'
 #' @param sumstats A data frame of GWAS summary statistics with interpreted column names.
 #' @param n Optional; sample size used when the sumstats contain no sample size column.
@@ -421,9 +422,20 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
 
   # Candidate per-variant sample sizes, in order of preference
   cand <- list()
-  if('NEF' %in% nm) cand$neff_column <- as.numeric(sumstats$NEF)
+  if('NEFF' %in% nm) cand$neff_column <- as.numeric(sumstats$NEFF)
   if('NEFFDIV2' %in% nm) cand$neffdiv2_column <- 2 * as.numeric(sumstats$NEFFDIV2)
-  if(all(c('N_CAS','N_CON') %in% nm)) cand$neff_from_counts <- neff(as.numeric(sumstats$N_CAS), as.numeric(sumstats$N_CON))
+  # Case and control counts; with the total N (N column), a missing count is N minus the other
+  n_cas <- if('N_CAS' %in% nm) as.numeric(sumstats$N_CAS) else NULL
+  n_con <- if('N_CON' %in% nm) as.numeric(sumstats$N_CON) else NULL
+  counts_derived <- NA_character_
+  if('N' %in% nm && xor(is.null(n_cas), is.null(n_con))){
+    if(is.null(n_con)){ n_con <- as.numeric(sumstats$N) - n_cas; counts_derived <- 'N_CON' }
+    else { n_cas <- as.numeric(sumstats$N) - n_con; counts_derived <- 'N_CAS' }
+  }
+  if(!is.null(n_cas) && !is.null(n_con)){
+    ok <- is.finite(n_cas) & is.finite(n_con) & n_cas > 0 & n_con > 0
+    cand$neff_from_counts <- ifelse(ok, neff(n_cas, n_con), NA_real_)
+  }
   if('N' %in% nm){
     cand$n_column <- as.numeric(sumstats$N)
   } else if(!na_val(n)){
@@ -434,29 +446,18 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
     stop("N (sample size) information must be provided.\n", call. = FALSE)
   }
 
-  # Total N of a binary trait -> effective N, using the proportion of cases
-  if(isTRUE(binary) && identical(n_type, 'total') && any(c('n_column','user_n') %in% names(cand))){
-    if(na_val(sampling) || !(sampling > 0 && sampling < 1)){
-      if(!any(c('neff_column','neffdiv2_column','neff_from_counts') %in% names(cand))){
-        msg <- 'The sample size is the total N of a binary trait, but the proportion of cases was not provided, so the effective sample size cannot be calculated.'
-        log_add(log_file = log_file, message = paste0('ERROR: ', msg))
-        stop(msg, call. = FALSE)
-      }
-    } else {
-      key <- intersect(c('n_column','user_n'), names(cand))
-      cand[['neff_from_total_and_fraction']] <- cand[[key]] * 4 * sampling * (1 - sampling)
-      cand[[key]] <- NULL
-    }
-  }
-
-  # Coalesce: primary source, with missing values filled from the next available source
   n_source <- names(cand)[1]
   N <- cand[[1]]
-  n_missing_primary <- sum(!is.finite(N))
-  for(k in names(cand)[-1]){
-    fill <- !is.finite(N)
-    if(!any(fill)) break
-    N[fill] <- cand[[k]][fill]
+
+  # Total N of a binary trait -> effective N, using the proportion of cases
+  if(isTRUE(binary) && identical(n_type, 'total') && n_source %in% c('n_column','user_n')){
+    if(na_val(sampling) || !(sampling > 0 && sampling < 1)){
+      msg <- 'The sample size is the total N of a binary trait, but the proportion of cases was not provided, so the effective sample size cannot be calculated.'
+      log_add(log_file = log_file, message = paste0('ERROR: ', msg))
+      stop(msg, call. = FALSE)
+    }
+    N <- N * 4 * sampling * (1 - sampling)
+    n_source <- 'neff_from_total_and_fraction'
   }
 
   src_desc <- c(neff_column = 'the effective sample size (NEFF) column',
@@ -466,8 +467,11 @@ resolve_n<-function(sumstats, n = NA, sampling = NA, binary = NA, n_type = NA, l
                 n_column = 'the N column',
                 user_n = 'the sample size provided by the user')
   log_add(log_file = log_file, message = paste0('Sample size (N) is ', src_desc[[n_source]], '.'))
-  if(n_missing_primary > 0 && length(cand) > 1){
-    log_add(log_file = log_file, message = paste0(n_missing_primary, ' variants missing this were given the next available sample size source (', paste(names(cand)[-1], collapse = ', '), ').'))
+  if(n_source == 'neff_from_counts' && !is.na(counts_derived)){
+    log_add(log_file = log_file, message = paste0(counts_derived, ' was calculated as the total sample size (N) minus ', setdiff(c('N_CAS','N_CON'), counts_derived), '.'))
+  }
+  if(length(cand) > 1){
+    log_add(log_file = log_file, message = paste0('Other sample size sources ignored: ', paste(names(cand)[-1], collapse = ', '), '.'))
   }
 
   sumstats$N <- N
@@ -507,9 +511,10 @@ implied_neff<-function(targ){
 #' ratio is the 20th percentile, across common variants (MAF >= 0.05), of N / implied NEFF;
 #' when N is the same for every variant this is N divided by the 80th percentile of implied
 #' NEFF, the global effective sample size estimate of Prive et al. For a binary trait (log odds
-#' ratios) the ratio is about 1 when N is the effective sample size; related individuals,
-#' SAIGE, heterogeneous meta-analyses and a single maximum N typically give 1.1-1.6, and
-#' linear mixed models (e.g. BOLT-LMM) slightly below 1. The check fails outside
+#' ratios) the ratio is about 1 when N is the effective sample size. GWAS with a correct N
+#' commonly give 0.7-1.5, e.g. meta-analyses (whose reported effective N can be below or
+#' above the SE-implied value), related individuals, SAIGE, a single maximum N, or linear
+#' mixed models (e.g. BOLT-LMM, slightly below 1). The check fails outside
 #' `lower`-`upper` (e.g. about 0.5 for half the effective N, or the total N of a biobank GWAS
 #' of a rare disease) and warns outside `warn_lower`-`warn_upper`. For other traits only the
 #' implied phenotypic standard deviation is reported.
@@ -532,7 +537,7 @@ implied_neff<-function(targ){
 #'
 #' @examples
 #' res <- check_n(clean_sumstats_1, binary = FALSE)
-check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.8, warn_upper = 1.5,
+check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.7, warn_upper = 1.5,
                   se_from_n = FALSE, min_snps = 1000, log_file = NULL){
   if (is.data.frame(targ)) {
     targ <- data.table::as.data.table(targ)
@@ -576,10 +581,12 @@ check_n<-function(targ, binary = NA, lower = 0.6, upper = 3, warn_lower = 0.8, w
         }
         if(out$ratio < lower || out$ratio > upper){
           out$status <- 'fail'
-          out$message <- paste0(ratio_txt, hint, ' Alternatively, use the effective sample size estimated from the standard errors, or skip the sample size check if you are confident N is correct.')
+          out$message <- paste0(ratio_txt, hint, ' If you are confident N is correct, skip the sample size check.')
         } else if(out$ratio < warn_lower || out$ratio > warn_upper){
           out$status <- 'warn'
-          out$message <- paste0(ratio_txt, 'Ratios of 1.1-1.6 are common for meta-analyses and biobank GWAS with related individuals, and slightly below 1 for linear mixed models, but N may be misspecified: SNP-heritability estimates scale with 1/N.')
+          out$message <- paste0(ratio_txt, 'This is a warning only: ratios this far from 1 occur with a correct N, but N may be misspecified, and SNP-heritability estimates scale with 1/N. ',
+                                if(out$ratio < 1) 'If N is the effective sample size, check it is not a fraction of it (e.g. half).'
+                                else 'If N is the total number of cases and controls rather than the effective sample size, give the numbers of cases and controls or an effective sample size (NEFF) column.')
         } else {
           out$status <- 'ok'
           out$message <- paste0('N is consistent with the effective sample size implied by the SEs (ratio ', signif(out$ratio, 3), ').')
@@ -631,7 +638,7 @@ filter_low_n<-function(targ, frac = 0.67, q = 0.9, flag = FALSE, log_file = NULL
   ok <- !is.na(targ$N) & targ$N >= thresh
   if(flag){
     targ$N_OK <- ok
-    log_add(log_file = log_file, message = paste0(sum(!ok), ' variants with N < ', frac, ' x its ', 100*q, 'th percentile (', signif(thresh, 4), ') were flagged (N_OK = FALSE) but retained.'))
+    log_add(log_file = log_file, message = paste0(sum(!ok), ' variants with N < ', frac, ' x its ', 100*q, 'th percentile (', signif(thresh, 4), ') were flagged with N_OK = FALSE rather than removed, so that analyses that need a consistent sample size across variants can exclude them.'))
     return(targ)
   }
   targ <- targ[ok,]
@@ -740,7 +747,10 @@ detect_strand_flip<-function(targ, ref){
 #' @param log_file An optional path to a log file where messages will be recorded.
 #' @param chr An optional numeric vector indicating chromosomes to be processed.
 #'
-#' @return A harmonized data frame of target SNP data.
+#' @return A harmonized data frame of target SNP data, with attribute 'strand_flip': a list of
+#'   n_flipped and n_nonambig_matched (strand-flip counts among matched non-ambiguous variants) and
+#'   flipped (a logical per returned row, TRUE where the alleles were complemented to match the
+#'   reference), used by \code{resolve_ambig_strand}.
 #' @export
 #'
 #' @import data.table
@@ -850,6 +860,8 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
 
         # Identify SNPs that have matched IUPAC
         matched<-ref_target[ref_target$IUPAC == ref_target$REF.IUPAC,]
+        matched$STRAND_FLIP<-rep(FALSE, nrow(matched))
+        flipped$STRAND_FLIP<-rep(TRUE, nrow(flipped))
         matched<-rbind(matched, flipped)
         rm(ref_target, flipped)
 
@@ -859,7 +871,7 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
         # Retain reference SNP, REF.FREQ, and REF.BP_GRCh37 data
         # GD_ROWID is a caller-supplied per-row id (GenoDisc attrition reporting); carry
         # it through so removed variants can be traced back to their original input row.
-        matched<-matched[, names(matched) %in% c('CHR','REF.BP_GRCh37','REF.SNP','A1','A2','BETA','SE','OR','Z','FREQ','REF.FREQ','N','INFO','P','IUPAC','GD_ROWID'), with=F]
+        matched<-matched[, names(matched) %in% c('CHR','REF.BP_GRCh37','REF.SNP','A1','A2','BETA','SE','OR','Z','FREQ','REF.FREQ','N','INFO','P','IUPAC','GD_ROWID','STRAND_FLIP'), with=F]
         names(matched)[names(matched) == 'REF.SNP']<-'SNP'
         names(matched)[names(matched) == 'REF.BP_GRCh37']<-'BP'
 
@@ -915,6 +927,8 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
 
       # Identify SNPs that have matched IUPAC
       matched<-ref_target[ref_target$IUPAC == ref_target$REF.IUPAC,]
+      matched$STRAND_FLIP<-rep(FALSE, nrow(matched))
+      flipped$STRAND_FLIP<-rep(TRUE, nrow(flipped))
       matched<-rbind(matched, flipped)
       rm(ref_target, flipped)
 
@@ -923,7 +937,7 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
 
       # Retain reference CHR and BP_GRCh37 data
       # GD_ROWID is a caller-supplied per-row id (GenoDisc attrition reporting); carry it through.
-      matched<-matched[, names(matched) %in% c('REF.CHR','REF.BP_GRCh37','SNP','A1','A2','BETA','SE','OR','Z','FREQ','REF.FREQ','N','INFO','P','IUPAC','GD_ROWID'), with=F]
+      matched<-matched[, names(matched) %in% c('REF.CHR','REF.BP_GRCh37','SNP','A1','A2','BETA','SE','OR','Z','FREQ','REF.FREQ','N','INFO','P','IUPAC','GD_ROWID','STRAND_FLIP'), with=F]
       names(matched)[names(matched) == 'REF.CHR']<-'CHR'
       names(matched)[names(matched) == 'REF.BP_GRCh37']<-'BP'
 
@@ -952,11 +966,15 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
     log_add(log_file = log_file, message = paste0('No variants were flipped, indicating GWAS and reference are consistently on the same strand.'))
   }
 
-  # Genome-wide strand-flip counts among matched non-ambiguous variants, for
-  # resolve_ambig_strand(). Attached as an attribute so the return value is unchanged.
+  # Strand-flip counts among matched non-ambiguous variants, and which rows were flipped
+  # (aligned with the returned rows), for resolve_ambig_strand(). Attached as an attribute so
+  # the returned columns are unchanged.
+  strand_flip_row <- targ_matched$STRAND_FLIP
+  targ_matched$STRAND_FLIP <- NULL
   attr(targ_matched, 'strand_flip') <- list(
     n_flipped = sum(flip_logical_all),
-    n_nonambig_matched = sum(!(targ_matched$IUPAC %in% c('S','W'))))
+    n_nonambig_matched = sum(!(targ_matched$IUPAC %in% c('S','W'))),
+    flipped = strand_flip_row)
 
   return(targ_matched)
 }
@@ -973,16 +991,36 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
 #' reported and reference MAF <= \code{maf_max} is oriented by whether its reported and reference
 #' frequencies fall on the same side of 0.5; the rest cannot be resolved.
 #'
+#' Sites inverted between GRCh37 and GRCh38 (between-builds inverted sequence, BBIS; Sheng et al.
+#' 2023, HGG Advances 4:100159) are handled separately when \code{bbis} and \code{flipped} are given.
+#' Summary statistics converted between builds without complementing alleles at these sites have
+#' them on the opposite strand to the rest of the genome. Ambiguous and non-ambiguous variants need
+#' not agree there: GWAS Catalog harmonised files, for example, complement non-palindromic variants
+#' found on the reverse strand of GRCh38 but leave palindromic ones as reported. So within each BBIS
+#' segment the ambiguous variants' own reported frequencies decide: among those with reported and
+#' reference MAF <= \code{maf_max}, if at least \code{bbis_vote} have reported and reference
+#' frequencies on opposite sides of 0.5, all ambiguous BBIS variants in the segment are
+#' complemented; if at most \code{1 - bbis_vote}, they are kept as reported. This needs at least
+#' \code{bbis_min_n} such variants. Otherwise they are kept as reported if the segment's
+#' non-ambiguous BBIS variants show no strand flip (at most \code{1 - bbis_vote} flipped, at least
+#' \code{bbis_min_n} of them), and are otherwise oriented one by one by reported frequency where
+#' possible and left unresolved where not. The genome-wide strand call uses only variants outside
+#' BBIS sites.
+#'
 #' Call after \code{ref_harmonise} and before \code{discord_maf}, so that \code{discord_maf} compares
 #' frequencies of the resolved alleles.
 #'
-#' @param targ A data.table returned by \code{ref_harmonise} (columns A1, A2, IUPAC, REF.FREQ, optionally FREQ).
-#' @param n_flipped Number of matched non-ambiguous variants that required a strand flip.
-#' @param n_nonambig_matched Number of matched non-ambiguous variants.
+#' @param targ A data.table returned by \code{ref_harmonise} (columns A1, A2, IUPAC, REF.FREQ, optionally FREQ; CHR and BP on GRCh37 when \code{bbis} is given).
+#' @param n_flipped Number of matched non-ambiguous variants that required a strand flip (ignored when \code{bbis} is given).
+#' @param n_nonambig_matched Number of matched non-ambiguous variants (ignored when \code{bbis} is given).
 #' @param flip_max Maximum strand-flip fraction for the strand to be called consistent.
 #' @param maf_max Maximum reported and reference MAF for frequency-based resolution.
 #' @param fold_tol A FREQ column with at most this fraction of values > 0.5 is treated as folded (MAF).
 #' @param log_file An optional path to a log file where messages will be recorded.
+#' @param flipped Optional logical per row of \code{targ}, TRUE where \code{ref_harmonise} complemented the alleles (its 'strand_flip' attribute). Required with \code{bbis}.
+#' @param bbis Optional data.frame of BBIS sites with columns CHR, BP (GRCh37) and SEG (segment identifier).
+#' @param bbis_vote Minimum fraction of a segment's frequency-informative ambiguous BBIS variants on the opposite side of 0.5 to the reference for its ambiguous BBIS variants to be complemented (at most 1 - bbis_vote to keep them); also the non-ambiguous agreement needed to keep them as reported without frequency.
+#' @param bbis_min_n Minimum number of voting variants in a segment (frequency-informative ambiguous, or non-ambiguous) for either vote.
 #'
 #' @return \code{targ} with a logical column AMBIG_STRAND_OK (TRUE for non-ambiguous variants, and for
 #'   ambiguous variants whose strand was established) and attribute 'strand_check', a list summarising
@@ -990,7 +1028,8 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
 #' @export
 #'
 #' @import data.table
-resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0.01, maf_max = 0.4, fold_tol = 0.05, log_file = NULL){
+resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0.01, maf_max = 0.4, fold_tol = 0.05, log_file = NULL,
+                               flipped = NULL, bbis = NULL, bbis_vote = 0.9, bbis_min_n = 5){
   if (is.data.frame(targ)) {
     targ <- data.table::as.data.table(targ)
   }
@@ -999,42 +1038,126 @@ resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0
   }
 
   ambig <- targ$IUPAC %in% c('S','W')
+
+  # BBIS sites: segment of each row (NA outside BBIS sites).
+  use_bbis <- !is.null(bbis)
+  seg <- rep(NA_integer_, nrow(targ))
+  if(use_bbis){
+    if(is.null(flipped) || length(flipped) != nrow(targ)){
+      stop('flipped must give, for each row of targ, whether ref_harmonise complemented its alleles.')
+    }
+    # Numeric CHR:BP keys (text keys for ~10M variants cost ~1 GB)
+    pos_key <- function(chr, bp) as.numeric(as.character(chr)) * 1e10 + as.numeric(bp)
+    seg <- bbis$SEG[match(pos_key(targ$CHR, targ$BP), pos_key(bbis$CHR, bbis$BP))]
+    # Genome-wide call from variants outside BBIS sites only
+    n_flipped <- sum(flipped & !ambig & is.na(seg))
+    n_nonambig_matched <- sum(!ambig & is.na(seg))
+  }
+  in_bbis <- !is.na(seg)
+
   frac <- if(n_nonambig_matched > 0) n_flipped / n_nonambig_matched else NA_real_
   call <- if(is.na(frac)) 'inconsistent' else if(frac <= flip_max) 'forward' else if(frac >= 1 - flip_max) 'reverse' else 'inconsistent'
 
   ok <- rep(TRUE, nrow(targ))
   comp <- rep(FALSE, nrow(targ))
-  freq_resolution <- NA_character_
-  n_kept <- n_flipped_freq <- n_maf_high <- n_no_freq <- 0L
 
-  if(call == 'reverse'){
-    comp <- ambig
+  # Directional reported frequency, for frequency-based resolution
+  has_freq <- any(names(targ) == 'FREQ') && any(!is.na(targ$FREQ))
+  folded <- has_freq && mean(targ$FREQ[!is.na(targ$FREQ)] > 0.5 + 1e-4) <= fold_tol
+  freq_status <- if(!has_freq) 'no_freq' else if(folded) 'folded' else 'used'
+
+  # Orient the selected ambiguous variants by reported vs reference frequency. Returns which to
+  # complement and which remain unresolved.
+  freq_resolve <- function(sel){
+    if(freq_status != 'used'){
+      return(list(comp = rep(FALSE, length(sel)), unresolved = sel, n_kept = 0L, n_flipped = 0L, n_maf_high = 0L, n_no_freq = sum(sel)))
+    }
+    f <- targ$FREQ
+    r <- targ$REF.FREQ
+    no_freq <- sel & (is.na(f) | is.na(r))
+    low_maf <- !no_freq & pmin(f, 1 - f) <= maf_max & pmin(r, 1 - r) <= maf_max
+    low_maf[is.na(low_maf)] <- FALSE
+    eligible <- sel & !no_freq & low_maf
+    opposite <- eligible & ((f > 0.5) != (r > 0.5))
+    opposite[is.na(opposite)] <- FALSE
+    list(comp = opposite, unresolved = sel & !eligible, n_kept = sum(eligible & !opposite), n_flipped = sum(opposite),
+         n_maf_high = sum(sel & !no_freq & !low_maf), n_no_freq = sum(no_freq))
   }
 
+  # Ambiguous variants outside BBIS sites: genome-wide call
+  freq_resolution <- NA_character_
+  n_kept <- n_flipped_freq <- n_maf_high <- n_no_freq <- 0L
+  gw <- ambig & !in_bbis
+  if(call == 'reverse'){
+    comp[gw] <- TRUE
+  }
   if(call == 'inconsistent'){
-    has_freq <- any(names(targ) == 'FREQ') && any(!is.na(targ$FREQ))
-    folded <- has_freq && mean(targ$FREQ[!is.na(targ$FREQ)] > 0.5 + 1e-4) <= fold_tol
-    if(!has_freq || folded){
-      freq_resolution <- if(!has_freq) 'no_freq' else 'folded'
-      ok[ambig] <- FALSE
-      n_no_freq <- sum(ambig)
-    } else {
-      freq_resolution <- 'used'
+    freq_resolution <- freq_status
+    fr <- freq_resolve(gw)
+    comp[fr$comp] <- TRUE
+    ok[fr$unresolved] <- FALSE
+    n_kept <- fr$n_kept; n_flipped_freq <- fr$n_flipped; n_maf_high <- fr$n_maf_high; n_no_freq <- fr$n_no_freq
+  }
+
+  # Ambiguous variants at BBIS sites, per segment. Their own reported frequencies decide when
+  # enough of them can be oriented by frequency: the non-ambiguous variants can be on a different
+  # strand (e.g. GWAS Catalog harmonised files complement non-palindromic variants found on the
+  # reverse strand of GRCh38 but leave palindromic ones as reported). Without that evidence, they
+  # are kept as reported only if the non-ambiguous BBIS variants show no strand flip.
+  bbis_sum <- NULL
+  if(use_bbis){
+    bb <- ambig & in_bbis
+    nb <- !ambig & in_bbis
+    bbis_idx <- which(in_bbis)
+    bbis_key <- as.character(seg[bbis_idx])
+    seg_stat <- function(x, sel){
+      n <- tapply(rep(1L, sum(sel)), seg[sel], sum)
+      m <- tapply(x[sel], seg[sel], mean)
+      n_row <- rep(0, length(seg)); mean_row <- rep(NA_real_, length(seg))
+      v <- as.numeric(n[bbis_key]); v[is.na(v)] <- 0
+      n_row[bbis_idx] <- v; mean_row[bbis_idx] <- as.numeric(m[bbis_key])
+      list(n = n, mean = m, n_row = n_row, mean_row = mean_row)
+    }
+    # Non-ambiguous vote: fraction strand-flipped
+    nv <- seg_stat(flipped, nb)
+    nonambig_forward <- (nv$n_row >= bbis_min_n & nv$mean_row <= 1 - bbis_vote) %in% TRUE
+    # Frequency vote among ambiguous BBIS variants with reported and reference MAF <= maf_max:
+    # fraction whose reported and reference frequencies fall on opposite sides of 0.5
+    if(freq_status == 'used'){
       f <- targ$FREQ
       r <- targ$REF.FREQ
-      no_freq <- ambig & (is.na(f) | is.na(r))
-      low_maf <- !no_freq & pmin(f, 1 - f) <= maf_max & pmin(r, 1 - r) <= maf_max
-      low_maf[is.na(low_maf)] <- FALSE
-      eligible <- ambig & !no_freq & low_maf
-      opposite <- eligible & ((f > 0.5) != (r > 0.5))
-      opposite[is.na(opposite)] <- FALSE
-      comp <- opposite
-      ok[ambig & !eligible] <- FALSE
-      n_no_freq <- sum(no_freq)
-      n_maf_high <- sum(ambig & !no_freq & !low_maf)
-      n_flipped_freq <- sum(opposite)
-      n_kept <- sum(eligible & !opposite)
+      elig <- (bb & !is.na(f) & !is.na(r) & pmin(f, 1 - f) <= maf_max & pmin(r, 1 - r) <= maf_max) %in% TRUE
+      fv <- seg_stat((f > 0.5) != (r > 0.5), elig)
+    } else {
+      fv <- list(n = integer(0), mean = numeric(0), n_row = rep(0, nrow(targ)), mean_row = rep(NA_real_, nrow(targ)))
     }
+    freq_voted <- bb & fv$n_row >= bbis_min_n
+    seg_comp <- (freq_voted & fv$mean_row >= bbis_vote) %in% TRUE
+    seg_keep_freq <- (freq_voted & fv$mean_row <= 1 - bbis_vote) %in% TRUE
+    seg_keep_nonambig <- bb & !freq_voted & nonambig_forward
+    undecided <- bb & !seg_comp & !seg_keep_freq & !seg_keep_nonambig
+    comp[seg_comp] <- TRUE
+    # Undecided: per-variant frequency rule; without directional frequency they stay unresolved
+    fr <- freq_resolve(undecided)
+    comp[fr$comp] <- TRUE
+    ok[fr$unresolved] <- FALSE
+    n_segs <- function(sel) length(unique(seg[sel]))
+    nv_seg <- !is.na(nv$mean) & nv$n >= bbis_min_n
+    bbis_sum <- list(
+      n_bbis_nonambig = sum(nb),
+      n_bbis_nonambig_flipped = sum(flipped[nb]),
+      n_bbis_segments_nonambig_flipped = sum(nv_seg & nv$mean >= bbis_vote),
+      n_bbis_segments_nonambig_forward = sum(nv_seg & nv$mean <= 1 - bbis_vote),
+      n_bbis_ambig = sum(bb),
+      n_bbis_segments_ambig = n_segs(bb),
+      n_bbis_segments_complemented = n_segs(seg_comp),
+      n_bbis_segments_kept = n_segs(seg_keep_freq | seg_keep_nonambig),
+      n_bbis_ambig_complemented = sum(seg_comp),
+      n_bbis_ambig_kept_freq = sum(seg_keep_freq),
+      n_bbis_ambig_kept_nonambig = sum(seg_keep_nonambig),
+      n_bbis_ambig_freq_kept = fr$n_kept,
+      n_bbis_ambig_freq_complemented = fr$n_flipped,
+      n_bbis_ambig_unresolved = sum(fr$unresolved))
   }
 
   # Complementing the alleles of an A/T or C/G variant swaps which allele matches the
@@ -1062,14 +1185,17 @@ resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0
     n_freq_flipped = n_flipped_freq,
     n_freq_maf_high = n_maf_high,
     n_freq_unavailable = n_no_freq)
+  summary <- c(summary, bbis_sum)
 
   log_add(log_file = log_file, message = sprintf(
-    'Strand check: %d of %d matched non-ambiguous variants required a strand flip (%s) -> %s.',
-    n_flipped, n_nonambig_matched, ifelse(is.na(frac), 'NA', sprintf('%.3f%%', 100 * frac)), call))
+    'Strand check: %d of %d matched non-ambiguous variants%s required a strand flip (%s) -> %s.',
+    n_flipped, n_nonambig_matched, ifelse(use_bbis, ' outside sites inverted between GRCh37 and GRCh38', ''),
+    ifelse(is.na(frac), 'NA', sprintf('%.3f%%', 100 * frac)), call))
+  n_gw <- sum(gw)
   if(call == 'forward'){
-    log_add(log_file = log_file, message = paste0('GWAS is on the reference strand: ', sum(ambig), ' ambiguous variants retained as reported.'))
+    log_add(log_file = log_file, message = paste0('GWAS is on the reference strand: ', n_gw, ' ambiguous variants retained as reported.'))
   } else if(call == 'reverse'){
-    log_add(log_file = log_file, message = paste0('GWAS is on the reverse strand: alleles of ', sum(comp), ' ambiguous variants were complemented.'))
+    log_add(log_file = log_file, message = paste0('GWAS is on the reverse strand: alleles of ', n_gw, ' ambiguous variants were complemented.'))
   } else if(freq_resolution == 'used'){
     log_add(log_file = log_file, message = paste0(
       'WARNING: GWAS strand is inconsistent. Ambiguous variants were resolved using reported allele frequency: ',
@@ -1078,7 +1204,18 @@ resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0
   } else {
     log_add(log_file = log_file, message = paste0(
       'WARNING: GWAS strand is inconsistent and ', ifelse(freq_resolution == 'folded', 'the reported frequency is folded (MAF)', 'no allele frequency is reported'),
-      ', so the strand of ', sum(ambig), ' ambiguous variants could not be established.'))
+      ', so the strand of ', n_gw, ' ambiguous variants could not be established.'))
+  }
+  if(use_bbis){
+    log_add(log_file = log_file, message = paste0(
+      'Sites inverted between GRCh37 and GRCh38 (BBIS): ', bbis_sum$n_bbis_nonambig_flipped, ' of ', bbis_sum$n_bbis_nonambig,
+      ' non-ambiguous variants required a strand flip (', bbis_sum$n_bbis_segments_nonambig_flipped, ' segments flipped, ',
+      bbis_sum$n_bbis_segments_nonambig_forward, ' on the reference strand). Of ', bbis_sum$n_bbis_ambig, ' ambiguous variants at these sites (',
+      bbis_sum$n_bbis_segments_ambig, ' segments): ', bbis_sum$n_bbis_ambig_complemented, ' complemented and ', bbis_sum$n_bbis_ambig_kept_freq,
+      ' kept as reported by the reported allele frequencies of their segment; ', bbis_sum$n_bbis_ambig_kept_nonambig,
+      ' kept as reported because their segment has no strand flips and too few frequencies to vote; ',
+      bbis_sum$n_bbis_ambig_freq_complemented, ' complemented and ', bbis_sum$n_bbis_ambig_freq_kept, ' kept using their own reported allele frequency; ',
+      bbis_sum$n_bbis_ambig_unresolved, ' could not be resolved.'))
   }
 
   attr(targ, 'strand_check') <- summary
@@ -1254,7 +1391,7 @@ discord_maf<-function(targ, thresh, log_file = NULL, plot_file = NA, max_drop_fr
     targ$diff <- diff_unfolded
     targ <- targ[is.na(targ$diff) | targ$diff < thresh, ]
     targ$diff <- NULL
-    log_add(log_file = log_file, message = paste0('After removal of SNPs with absolute MAF difference of < ', thresh, ', ', nrow(targ), ' variants remain.'))
+    log_add(log_file = log_file, message = paste0('After removal of SNPs with absolute MAF difference of >= ', thresh, ', ', nrow(targ), ' variants remain.'))
     return(targ)
   }
 

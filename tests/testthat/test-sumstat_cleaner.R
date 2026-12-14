@@ -658,6 +658,85 @@ test_that("resolve_ambig_strand cannot resolve an inconsistent strand without di
   expect_equal(res$AMBIG_STRAND_OK, rep(c(TRUE, FALSE), each = 4))
 })
 
+# BBIS (sites inverted between GRCh37 and GRCh38), per segment (all non-ambiguous BBIS variants are
+# BBIS sites; positions are segment base + offset):
+# Segment 1 (SCZ-style): non-ambiguous flipped; 6 ambiguous with inverse frequency + 1 at MAF 0.48
+#   -> frequency vote complements all 7, including the one frequency alone cannot resolve.
+# Segment 2 (GWAS Catalog-style): non-ambiguous flipped, but 6 ambiguous with concordant frequency
+#   + 1 at MAF 0.48 -> frequency vote keeps all 7 as reported.
+# Segment 3: non-ambiguous not flipped; 1 ambiguous at MAF 0.48 (too few to vote) -> kept.
+# Segment 4: non-ambiguous flipped; 1 ambiguous with inverse frequency (too few to vote) and 1 at
+#   MAF 0.48 -> the first complemented by its own frequency, the second unresolved.
+# Outside BBIS: 100 non-ambiguous, none flipped -> forward; 1 ambiguous kept.
+.bbis_targ <- function(){
+  # Non-ambiguous variants on both sides of 0.5, so FREQ is directional (not folded)
+  na <- function(n, bp0) data.table(CHR = 1L, BP = bp0 + seq_len(n), A1 = 'A', A2 = 'G',
+                                    REF.FREQ = rep(c(0.2, 0.8), length.out = n), FREQ = rep(c(0.21, 0.79), length.out = n))
+  am <- function(bp, ref, freq) data.table(CHR = 1L, BP = bp, A1 = 'A', A2 = 'T', REF.FREQ = ref, FREQ = freq)
+  d <- rbind(
+    na(6, 1000), am(1101:1106, 0.1, 0.9), am(1107, 0.48, 0.52),
+    na(6, 2000), am(2101:2106, 0.1, 0.12), am(2107, 0.48, 0.52),
+    na(6, 3000), am(3107, 0.48, 0.52),
+    na(6, 4000), am(4101, 0.1, 0.9), am(4107, 0.48, 0.52),
+    na(100, 10000), am(20000, 0.3, 0.3))
+  d$IUPAC <- snp_iupac(d$A1, d$A2)
+  d
+}
+.bbis_sites <- function(){
+  bp <- c(1001:1006, 1101:1107, 2001:2006, 2101:2107, 3001:3006, 3107, 4001:4006, 4101, 4107)
+  data.table(CHR = 1L, BP = bp, SEG = as.integer(floor(bp / 1000)))
+}
+.bbis_flipped <- function(d) d$BP %in% c(1001:1006, 2001:2006, 4001:4006)
+
+test_that("resolve_ambig_strand resolves BBIS ambiguous variants by the frequencies of their segment", {
+  d <- .bbis_targ()
+  res <- resolve_ambig_strand(d, n_flipped = NA, n_nonambig_matched = NA, flipped = .bbis_flipped(d), bbis = .bbis_sites())
+  sc <- attr(res, 'strand_check')
+  # Genome-wide call ignores BBIS sites, so it stays forward despite 18 flips among 124 non-ambiguous
+  expect_equal(c(sc$n_flipped, sc$n_nonambig_matched), c(0, 100))
+  expect_equal(sc$call, 'forward')
+  a1 <- function(bp) res$A1[match(bp, res$BP)]
+  expect_true(all(a1(1101:1107) == 'T'))                              # segment 1: complemented, incl. MAF 0.48
+  expect_equal(res$REF.FREQ[res$BP == 1101], 0.9)
+  expect_true(all(a1(2101:2107) == 'A'))                              # segment 2: kept despite flipped non-ambiguous
+  expect_equal(a1(3107), 'A')                                         # segment 3: kept (no flips, too few to vote)
+  expect_equal(a1(c(4101, 4107)), c('T', 'A'))                        # segment 4: own frequency; 4107 unresolved
+  expect_equal(res$BP[!res$AMBIG_STRAND_OK], 4107)
+  expect_equal(a1(20000), 'A')                                        # outside BBIS: forward
+  expect_equal(unlist(sc[c('n_bbis_ambig', 'n_bbis_segments_ambig', 'n_bbis_segments_complemented', 'n_bbis_segments_kept',
+                           'n_bbis_ambig_complemented', 'n_bbis_ambig_kept_freq', 'n_bbis_ambig_kept_nonambig',
+                           'n_bbis_ambig_freq_complemented', 'n_bbis_ambig_freq_kept', 'n_bbis_ambig_unresolved',
+                           'n_bbis_segments_nonambig_flipped', 'n_bbis_segments_nonambig_forward')]),
+               c(17, 4, 1, 2, 7, 7, 1, 1, 0, 1, 3, 1), ignore_attr = TRUE)
+})
+
+test_that("resolve_ambig_strand without frequency keeps BBIS ambiguous variants only where nothing flipped", {
+  d <- .bbis_targ(); d$FREQ <- NULL
+  res <- resolve_ambig_strand(d, n_flipped = NA, n_nonambig_matched = NA, flipped = .bbis_flipped(d), bbis = .bbis_sites())
+  expect_setequal(res$BP[!res$AMBIG_STRAND_OK], c(1101:1107, 2101:2107, 4101, 4107))
+  expect_equal(res$A1[res$BP == 3107], 'A')
+  expect_true(all(res$A1[res$IUPAC %in% c('S','W')] == 'A'))          # nothing complemented
+})
+
+test_that("resolve_ambig_strand requires the strand-flip flags with BBIS sites", {
+  expect_error(resolve_ambig_strand(.bbis_targ(), n_flipped = 0, n_nonambig_matched = 100, bbis = .bbis_sites()), 'flipped')
+})
+
+test_that("ref_harmonise reports which rows were strand-flipped, without adding a column", {
+  ref_path <- gsub('22.rds', '', system.file("extdata", "ref.chr22.rds", package = "GenoUtils"))
+  ref <- readRDS(paste0(ref_path, '22.rds'))
+  ref <- ref[!(ref$IUPAC %in% c('S','W')) & !duplicated(ref$BP_GRCh37), ]
+  targ <- data.table(CHR = 22L, BP = ref$BP_GRCh37, SNP = ref$SNP, A1 = ref$A1, A2 = ref$A2, BETA = 0.1, SE = 0.05, P = 0.05, N = 1000)
+  flip <- seq_len(nrow(targ)) %% 10 == 0
+  targ$A1[flip] <- snp_allele_comp(targ$A1[flip]); targ$A2[flip] <- snp_allele_comp(targ$A2[flip])
+  res <- ref_harmonise(targ, ref_rds = ref_path, population = 'EUR', chr = 22)
+  sf <- attr(res, 'strand_flip')
+  expect_false('STRAND_FLIP' %in% names(res))
+  expect_equal(length(sf$flipped), nrow(res))
+  expect_equal(sum(sf$flipped), sf$n_flipped)
+  expect_setequal(res$SNP[sf$flipped], targ$SNP[flip])
+})
+
 #########
 # Sample size (N): calc_mean_freq, resolve_n, check_n
 #########
@@ -665,7 +744,8 @@ test_that("resolve_ambig_strand cannot resolve an inconsistent strand without di
 test_that("head_interp recognises effective sample size columns", {
   d <- data.table(SNP = 'rs1', A1 = 'A', A2 = 'G', BETA = 0.1, SE = 0.01, NEFF = 1000, Neff_half = 500)
   res <- head_interp(d)
-  expect_equal(res$Interpreted[match(c('NEFF','Neff_half'), res$Original)], c('NEF','NEFFDIV2'))
+  expect_equal(res$Interpreted[match(c('NEFF','Neff_half'), res$Original)], c('NEFF','NEFFDIV2'))
+  res <- head_interp(data.table(SNP = 'rs1', NEF = 1000)); expect_equal(res$Interpreted[res$Original == 'NEF'], 'NEFF')
   # No alias maps to more than one interpreted column
   expect_false(any(duplicated(unlist(lapply(ss_head_dict, unique)))))
 })
@@ -686,7 +766,7 @@ test_that("calc_mean_freq weights by counts, sampling fraction, or averages", {
 
 test_that("resolve_n prefers NEFF, then NEFFDIV2, then case/control counts, then N", {
   base <- data.table(SNP = paste0('rs', 1:2), N = c(4000, 4000))
-  expect_equal(resolve_n(copy(base)[, NEF := c(3000, 3000)])$n_source, 'neff_column')
+  expect_equal(resolve_n(copy(base)[, NEFF := c(3000, 3000)])$n_source, 'neff_column')
   r <- resolve_n(copy(base)[, NEFFDIV2 := c(1500, 1500)])
   expect_equal(r$n_source, 'neffdiv2_column'); expect_equal(r$sumstats$N, c(3000, 3000))
   r <- resolve_n(copy(base)[, `:=`(N_CAS = 1000, N_CON = 3000)])
@@ -713,10 +793,26 @@ test_that("resolve_n converts total N of a binary trait to effective N", {
   expect_error(resolve_n(base, binary = TRUE, n_type = 'total'), 'proportion of cases')
 })
 
-test_that("resolve_n fills variants missing the primary source from the next source", {
-  d <- data.table(SNP = paste0('rs', 1:3), NEF = c(3000, NA, 3000), N = c(4000, 4000, 4000))
+test_that("resolve_n derives the missing case or control count from the total N", {
+  r <- resolve_n(data.table(SNP = paste0('rs', 1:3), N = c(4000, 4000, 1000), N_CAS = c(1000, NA, 1000)))
+  expect_equal(r$n_source, 'neff_from_counts')
+  expect_equal(r$sumstats$N, c(4/(1/1000 + 1/3000), NA, NA))
+  r <- resolve_n(data.table(SNP = 'rs1', N = 4000, N_CON = 3000))
+  expect_equal(r$n_source, 'neff_from_counts'); expect_equal(r$sumstats$N, 4/(1/1000 + 1/3000))
+  # A count without N is not enough
+  expect_equal(resolve_n(data.table(SNP = 'rs1', N_CAS = 1000), n = 4000)$n_source, 'user_n')
+})
+
+test_that("resolve_n uses only the first source, leaving its missing values missing", {
+  d <- data.table(SNP = paste0('rs', 1:3), NEFF = c(3000, NA, 3000), N = c(4000, 4000, 4000))
   r <- resolve_n(d)
-  expect_equal(r$n_source, 'neff_column'); expect_equal(r$sumstats$N, c(3000, 4000, 3000))
+  expect_equal(r$n_source, 'neff_column'); expect_equal(r$sumstats$N, c(3000, NA, 3000))
+  # A typed N is not used when the file has an N column
+  r <- resolve_n(data.table(SNP = 'rs1', N = NA_real_), n = 5000)
+  expect_equal(r$n_source, 'n_column'); expect_true(is.na(r$sumstats$N))
+  # Total N is not converted when a better source is present
+  r <- resolve_n(data.table(SNP = 'rs1', N_CAS = 1000, N_CON = 3000, N = 4000), sampling = 0.25, binary = TRUE, n_type = 'total')
+  expect_equal(r$n_source, 'neff_from_counts'); expect_equal(r$sumstats$N, 3000)
 })
 
 # Simulated cleaned sumstats whose SEs correspond to an effective sample size of neff
@@ -751,6 +847,13 @@ test_that("check_n warns for moderate inconsistency (e.g. related individuals, 1
   res <- check_n(.n_sim(36000), binary = TRUE)
   expect_equal(res$status, 'warn'); expect_equal(res$ratio, 1.8, tolerance = 1e-6)
   expect_equal(check_n(.n_sim(36000), binary = TRUE, warn_upper = 2)$status, 'ok')
+  expect_match(res$message, 'total number of cases and controls')
+})
+
+test_that("check_n accepts a ratio of 0.78 (e.g. a meta-analysis) and warns at 0.65", {
+  expect_equal(check_n(.n_sim(15600), binary = TRUE)$status, 'ok')
+  res <- check_n(.n_sim(13000), binary = TRUE)
+  expect_equal(res$status, 'warn'); expect_match(res$message, 'not a fraction of it')
 })
 
 test_that("check_n uses FREQ over REF.FREQ and corrects for INFO", {

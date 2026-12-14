@@ -17,14 +17,14 @@ option_list = list(
   make_option("--binary", action="store", default=NA, type='logical',
               help="T for a binary (case-control) trait, F for continuous [optional]"),
   make_option("--n_type", action="store", default='unknown', type='character',
-              help="What the N column or --n represents for a binary trait: effective, total or unknown. With total and --sampling, N is converted to the effective sample size [optional]"),
+              help="What the N column or --n represents for a binary trait: effective, total or unknown (used as supplied). With total and --sampling, N is converted to the effective sample size [optional]"),
   make_option("--n_check", action="store", default=TRUE, type='logical',
               help="Check N against the effective sample size implied by SE, allele frequency and INFO (Prive et al. 2022). For a binary trait, the script stops if the ratio is outside --n_check_lower to --n_check_upper and warns outside --n_warn_lower to --n_warn_upper. Writes <output>.n_check.json [optional]"),
   make_option("--n_check_lower", action="store", default=0.6, type='numeric',
               help="The N check fails below this ratio [optional]"),
   make_option("--n_check_upper", action="store", default=3, type='numeric',
               help="The N check fails above this ratio [optional]"),
-  make_option("--n_warn_lower", action="store", default=0.8, type='numeric',
+  make_option("--n_warn_lower", action="store", default=0.7, type='numeric',
               help="The N check warns below this ratio [optional]"),
   make_option("--n_warn_upper", action="store", default=1.5, type='numeric',
               help="The N check warns above this ratio [optional]"),
@@ -59,7 +59,13 @@ option_list = list(
   make_option("--strand_flip_max", action="store", default=0.01, type='numeric',
               help="With --ambig_strand_resolve: maximum fraction of strand-flipped non-ambiguous variants for the strand to be called consistent [optional]"),
   make_option("--ambig_maf_max", action="store", default=0.4, type='numeric',
-              help="With --ambig_strand_resolve: maximum MAF for frequency-based strand resolution of ambiguous variants [optional]")
+              help="With --ambig_strand_resolve: maximum MAF for frequency-based strand resolution of ambiguous variants [optional]"),
+  make_option("--bbis", action="store", default=NA, type='character',
+              help="With --ambig_strand_resolve: tab-separated file of sites inverted between GRCh37 and GRCh38 (BBIS; Sheng et al. 2023), with columns CHR, BP (GRCh37) and SEG (segment). Ambiguous variants at these sites are resolved per segment, by their reported allele frequencies or, without them, the non-ambiguous variants at these sites [optional]"),
+  make_option("--bbis_vote", action="store", default=0.9, type='numeric',
+              help="With --bbis: minimum fraction of voting variants in a segment agreeing on the strand for its ambiguous BBIS variants to follow [optional]"),
+  make_option("--bbis_min_n", action="store", default=5, type='numeric',
+              help="With --bbis: minimum number of voting variants in a segment for a vote [optional]")
 )
 
 opt = parse_args(OptionParser(option_list=option_list))
@@ -188,6 +194,19 @@ gd_record <- function(ids_before, ids_after, reason){
 }
 
 #####
+# Remove variants with missing N
+#####
+
+gd_ids0 <- GWAS$GD_ROWID
+GWAS <- GWAS[is.finite(GWAS$N),]
+gd_record(gd_ids0, GWAS$GD_ROWID, 'missing_n')
+log_add(log_file = log_file, message = paste0('After removal of variants with missing N, ', nrow(GWAS), ' variants remain.'))
+if(nrow(GWAS) == 0){
+  log_add(log_file = log_file, message = 'ERROR: No variants have a sample size (N).')
+  stop('No variants have a sample size (N).', call. = FALSE)
+}
+
+#####
 # Harmonise per chromosome with reference
 #####
 # We identify variants present in GWAS and reference, insert missing data (SNP, CHR, BP), and REF.FREQ
@@ -212,8 +231,11 @@ if(length(gd_dropped) > 0){
 strand_check <- NULL
 if(isTRUE(opt$ambig_strand_resolve)){
   sf <- attr(GWAS, 'strand_flip')
+  bbis <- if(!is.na(opt$bbis)) fread(opt$bbis, select = c('CHR','BP','SEG')) else NULL
   GWAS <- resolve_ambig_strand(targ = GWAS, n_flipped = sf$n_flipped, n_nonambig_matched = sf$n_nonambig_matched,
-                               flip_max = opt$strand_flip_max, maf_max = opt$ambig_maf_max, log_file = log_file)
+                               flip_max = opt$strand_flip_max, maf_max = opt$ambig_maf_max, log_file = log_file,
+                               flipped = sf$flipped, bbis = bbis, bbis_vote = opt$bbis_vote, bbis_min_n = opt$bbis_min_n)
+  rm(bbis)
   strand_check <- attr(GWAS, 'strand_check')
 }
 
@@ -329,7 +351,7 @@ if(n_fail && !isTRUE(opt$n_check_stop)){
   n_fail <- FALSE
   n_check$status <- 'warn'
   n_check$check_failed <- TRUE
-  n_check$message <- paste0(sub(' Alternatively, use the effective sample size estimated from the standard errors, or skip the sample size check if you are confident N is correct.', '', n_check$message, fixed = TRUE), ' This is reported as a warning rather than an error because the requested analyses do not depend on the sample size.')
+  n_check$message <- paste0(sub(' If you are confident N is correct, skip the sample size check.', '', n_check$message, fixed = TRUE), ' This is reported as a warning rather than an error because the requested analyses do not depend on the sample size.')
   log_add(log_file = log_file, message = 'Sample size check failure reported as a warning (--n_check_stop F).')
 }
 
