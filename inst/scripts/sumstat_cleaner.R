@@ -59,7 +59,13 @@ option_list = list(
   make_option("--strand_flip_max", action="store", default=0.01, type='numeric',
               help="With --ambig_strand_resolve: maximum fraction of strand-flipped non-ambiguous variants for the strand to be called consistent [optional]"),
   make_option("--ambig_maf_max", action="store", default=0.4, type='numeric',
-              help="With --ambig_strand_resolve: maximum MAF for frequency-based strand resolution of ambiguous variants [optional]")
+              help="With --ambig_strand_resolve: maximum MAF for frequency-based strand resolution of ambiguous variants [optional]"),
+  make_option("--bbis", action="store", default=NA, type='character',
+              help="With --ambig_strand_resolve: tab-separated file of sites inverted between GRCh37 and GRCh38 (BBIS; Sheng et al. 2023), with columns CHR, BP (GRCh37) and SEG (segment). Ambiguous variants at these sites follow a per-segment vote of the non-ambiguous variants at these sites [optional]"),
+  make_option("--bbis_vote", action="store", default=0.9, type='numeric',
+              help="With --bbis: minimum fraction of non-ambiguous BBIS variants in a segment agreeing on the strand for its ambiguous BBIS variants to follow [optional]"),
+  make_option("--bbis_min_n", action="store", default=5, type='numeric',
+              help="With --bbis: minimum number of non-ambiguous BBIS variants in a segment for the vote; otherwise reported allele frequency is used [optional]")
 )
 
 opt = parse_args(OptionParser(option_list=option_list))
@@ -225,8 +231,11 @@ if(length(gd_dropped) > 0){
 strand_check <- NULL
 if(isTRUE(opt$ambig_strand_resolve)){
   sf <- attr(GWAS, 'strand_flip')
+  bbis <- if(!is.na(opt$bbis)) fread(opt$bbis, select = c('CHR','BP','SEG')) else NULL
   GWAS <- resolve_ambig_strand(targ = GWAS, n_flipped = sf$n_flipped, n_nonambig_matched = sf$n_nonambig_matched,
-                               flip_max = opt$strand_flip_max, maf_max = opt$ambig_maf_max, log_file = log_file)
+                               flip_max = opt$strand_flip_max, maf_max = opt$ambig_maf_max, log_file = log_file,
+                               flipped = sf$flipped, bbis = bbis, bbis_vote = opt$bbis_vote, bbis_min_n = opt$bbis_min_n)
+  rm(bbis)
   strand_check <- attr(GWAS, 'strand_check')
 }
 

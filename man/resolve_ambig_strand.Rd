@@ -11,15 +11,19 @@ resolve_ambig_strand(
   flip_max = 0.01,
   maf_max = 0.4,
   fold_tol = 0.05,
-  log_file = NULL
+  log_file = NULL,
+  flipped = NULL,
+  bbis = NULL,
+  bbis_vote = 0.9,
+  bbis_min_n = 5
 )
 }
 \arguments{
-\item{targ}{A data.table returned by \code{ref_harmonise} (columns A1, A2, IUPAC, REF.FREQ, optionally FREQ).}
+\item{targ}{A data.table returned by \code{ref_harmonise} (columns A1, A2, IUPAC, REF.FREQ, optionally FREQ; CHR and BP on GRCh37 when \code{bbis} is given).}
 
-\item{n_flipped}{Number of matched non-ambiguous variants that required a strand flip.}
+\item{n_flipped}{Number of matched non-ambiguous variants that required a strand flip (ignored when \code{bbis} is given).}
 
-\item{n_nonambig_matched}{Number of matched non-ambiguous variants.}
+\item{n_nonambig_matched}{Number of matched non-ambiguous variants (ignored when \code{bbis} is given).}
 
 \item{flip_max}{Maximum strand-flip fraction for the strand to be called consistent.}
 
@@ -28,6 +32,14 @@ resolve_ambig_strand(
 \item{fold_tol}{A FREQ column with at most this fraction of values > 0.5 is treated as folded (MAF).}
 
 \item{log_file}{An optional path to a log file where messages will be recorded.}
+
+\item{flipped}{Optional logical per row of \code{targ}, TRUE where \code{ref_harmonise} complemented the alleles (its 'strand_flip' attribute). Required with \code{bbis}.}
+
+\item{bbis}{Optional data.frame of BBIS sites with columns CHR, BP (GRCh37) and SEG (segment identifier).}
+
+\item{bbis_vote}{Minimum fraction of strand-flipped (or, for keeping as reported, not flipped) non-ambiguous BBIS variants in a segment for its ambiguous BBIS variants to follow.}
+
+\item{bbis_min_n}{Minimum number of non-ambiguous BBIS variants in a segment for the vote.}
 }
 \value{
 \code{targ} with a logical column AMBIG_STRAND_OK (TRUE for non-ambiguous variants, and for
@@ -46,6 +58,17 @@ reported and reference MAF <= \code{maf_max} is oriented by whether its reported
 frequencies fall on the same side of 0.5; the rest cannot be resolved.
 }
 \details{
+Sites inverted between GRCh37 and GRCh38 (between-builds inverted sequence, BBIS; Sheng et al.
+2023, HGG Advances 4:100159) are handled separately when \code{bbis} and \code{flipped} are given.
+Summary statistics converted between builds without complementing alleles at these sites have
+them on the opposite strand to the rest of the genome: non-ambiguous variants are then flipped by
+\code{ref_harmonise}, but ambiguous ones are not. For each BBIS segment, the non-ambiguous
+variants at BBIS sites vote: if at least \code{bbis_vote} of them were strand-flipped, the
+ambiguous variants at BBIS sites in that segment are complemented; if at most
+\code{1 - bbis_vote}, they are kept as reported. Segments with fewer than \code{bbis_min_n}
+such variants, or with a mixed vote, fall back to reported frequency as above, or are left
+unresolved. The genome-wide strand call then uses only variants outside BBIS sites.
+
 Call after \code{ref_harmonise} and before \code{discord_maf}, so that \code{discord_maf} compares
 frequencies of the resolved alleles.
 }
