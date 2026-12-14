@@ -37,9 +37,9 @@ resolve_ambig_strand(
 
 \item{bbis}{Optional data.frame of BBIS sites with columns CHR, BP (GRCh37) and SEG (segment identifier).}
 
-\item{bbis_vote}{Minimum fraction of strand-flipped (or, for keeping as reported, not flipped) non-ambiguous BBIS variants in a segment for its ambiguous BBIS variants to follow.}
+\item{bbis_vote}{Minimum fraction of a segment's frequency-informative ambiguous BBIS variants on the opposite side of 0.5 to the reference for its ambiguous BBIS variants to be complemented (at most 1 - bbis_vote to keep them); also the non-ambiguous agreement needed to keep them as reported without frequency.}
 
-\item{bbis_min_n}{Minimum number of non-ambiguous BBIS variants in a segment for the vote.}
+\item{bbis_min_n}{Minimum number of voting variants in a segment (frequency-informative ambiguous, or non-ambiguous) for either vote.}
 }
 \value{
 \code{targ} with a logical column AMBIG_STRAND_OK (TRUE for non-ambiguous variants, and for
@@ -61,13 +61,18 @@ frequencies fall on the same side of 0.5; the rest cannot be resolved.
 Sites inverted between GRCh37 and GRCh38 (between-builds inverted sequence, BBIS; Sheng et al.
 2023, HGG Advances 4:100159) are handled separately when \code{bbis} and \code{flipped} are given.
 Summary statistics converted between builds without complementing alleles at these sites have
-them on the opposite strand to the rest of the genome: non-ambiguous variants are then flipped by
-\code{ref_harmonise}, but ambiguous ones are not. For each BBIS segment, the non-ambiguous
-variants at BBIS sites vote: if at least \code{bbis_vote} of them were strand-flipped, the
-ambiguous variants at BBIS sites in that segment are complemented; if at most
-\code{1 - bbis_vote}, they are kept as reported. Segments with fewer than \code{bbis_min_n}
-such variants, or with a mixed vote, fall back to reported frequency as above, or are left
-unresolved. The genome-wide strand call then uses only variants outside BBIS sites.
+them on the opposite strand to the rest of the genome. Ambiguous and non-ambiguous variants need
+not agree there: GWAS Catalog harmonised files, for example, complement non-palindromic variants
+found on the reverse strand of GRCh38 but leave palindromic ones as reported. So within each BBIS
+segment the ambiguous variants' own reported frequencies decide: among those with reported and
+reference MAF <= \code{maf_max}, if at least \code{bbis_vote} have reported and reference
+frequencies on opposite sides of 0.5, all ambiguous BBIS variants in the segment are
+complemented; if at most \code{1 - bbis_vote}, they are kept as reported. This needs at least
+\code{bbis_min_n} such variants. Otherwise they are kept as reported if the segment's
+non-ambiguous BBIS variants show no strand flip (at most \code{1 - bbis_vote} flipped, at least
+\code{bbis_min_n} of them), and are otherwise oriented one by one by reported frequency where
+possible and left unresolved where not. The genome-wide strand call uses only variants outside
+BBIS sites.
 
 Call after \code{ref_harmonise} and before \code{discord_maf}, so that \code{discord_maf} compares
 frequencies of the resolved alleles.

@@ -61,11 +61,11 @@ option_list = list(
   make_option("--ambig_maf_max", action="store", default=0.4, type='numeric',
               help="With --ambig_strand_resolve: maximum MAF for frequency-based strand resolution of ambiguous variants [optional]"),
   make_option("--bbis", action="store", default=NA, type='character',
-              help="With --ambig_strand_resolve: tab-separated file of sites inverted between GRCh37 and GRCh38 (BBIS; Sheng et al. 2023), with columns CHR, BP (GRCh37) and SEG (segment). Ambiguous variants at these sites follow a per-segment vote of the non-ambiguous variants at these sites [optional]"),
+              help="With --ambig_strand_resolve: tab-separated file of sites inverted between GRCh37 and GRCh38 (BBIS; Sheng et al. 2023), with columns CHR, BP (GRCh37) and SEG (segment). Ambiguous variants at these sites are resolved per segment, by their reported allele frequencies or, without them, the non-ambiguous variants at these sites [optional]"),
   make_option("--bbis_vote", action="store", default=0.9, type='numeric',
-              help="With --bbis: minimum fraction of non-ambiguous BBIS variants in a segment agreeing on the strand for its ambiguous BBIS variants to follow [optional]"),
+              help="With --bbis: minimum fraction of voting variants in a segment agreeing on the strand for its ambiguous BBIS variants to follow [optional]"),
   make_option("--bbis_min_n", action="store", default=5, type='numeric',
-              help="With --bbis: minimum number of non-ambiguous BBIS variants in a segment for the vote; otherwise reported allele frequency is used [optional]")
+              help="With --bbis: minimum number of voting variants in a segment for a vote [optional]")
 )
 
 opt = parse_args(OptionParser(option_list=option_list))

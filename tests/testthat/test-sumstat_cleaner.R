@@ -658,52 +658,64 @@ test_that("resolve_ambig_strand cannot resolve an inconsistent strand without di
   expect_equal(res$AMBIG_STRAND_OK, rep(c(TRUE, FALSE), each = 4))
 })
 
-# BBIS (sites inverted between GRCh37 and GRCh38): per-segment vote of non-ambiguous BBIS variants.
-# Segment 1: 6 non-ambiguous, all strand-flipped -> ambiguous complemented.
-# Segment 2: 6 non-ambiguous, none flipped -> ambiguous kept as reported.
-# Segment 3: 2 non-ambiguous (below bbis_min_n) -> reported frequency decides.
-# Outside BBIS: 100 non-ambiguous, none flipped -> forward; ambiguous kept.
+# BBIS (sites inverted between GRCh37 and GRCh38), per segment (all non-ambiguous BBIS variants are
+# BBIS sites; positions are segment base + offset):
+# Segment 1 (SCZ-style): non-ambiguous flipped; 6 ambiguous with inverse frequency + 1 at MAF 0.48
+#   -> frequency vote complements all 7, including the one frequency alone cannot resolve.
+# Segment 2 (GWAS Catalog-style): non-ambiguous flipped, but 6 ambiguous with concordant frequency
+#   + 1 at MAF 0.48 -> frequency vote keeps all 7 as reported.
+# Segment 3: non-ambiguous not flipped; 1 ambiguous at MAF 0.48 (too few to vote) -> kept.
+# Segment 4: non-ambiguous flipped; 1 ambiguous with inverse frequency (too few to vote) and 1 at
+#   MAF 0.48 -> the first complemented by its own frequency, the second unresolved.
+# Outside BBIS: 100 non-ambiguous, none flipped -> forward; 1 ambiguous kept.
 .bbis_targ <- function(){
   # Non-ambiguous variants on both sides of 0.5, so FREQ is directional (not folded)
   na <- function(n, bp0) data.table(CHR = 1L, BP = bp0 + seq_len(n), A1 = 'A', A2 = 'G',
                                     REF.FREQ = rep(c(0.2, 0.8), length.out = n), FREQ = rep(c(0.21, 0.79), length.out = n))
   am <- function(bp, ref, freq) data.table(CHR = 1L, BP = bp, A1 = 'A', A2 = 'T', REF.FREQ = ref, FREQ = freq)
   d <- rbind(
-    na(6, 1000), am(1100, 0.1, 0.9),               # segment 1: inverse frequency
-    na(6, 2000), am(2100, 0.1, 0.12),              # segment 2: concordant
-    na(2, 3000), am(3100, 0.1, 0.9), am(3101, 0.45, 0.5),  # segment 3: frequency decides; MAF > 0.4 unresolved
-    na(100, 10000), am(20000, 0.3, 0.3))           # outside BBIS
+    na(6, 1000), am(1101:1106, 0.1, 0.9), am(1107, 0.48, 0.52),
+    na(6, 2000), am(2101:2106, 0.1, 0.12), am(2107, 0.48, 0.52),
+    na(6, 3000), am(3107, 0.48, 0.52),
+    na(6, 4000), am(4101, 0.1, 0.9), am(4107, 0.48, 0.52),
+    na(100, 10000), am(20000, 0.3, 0.3))
   d$IUPAC <- snp_iupac(d$A1, d$A2)
   d
 }
-.bbis_sites <- function() data.table(CHR = 1L, BP = c(1001:1006, 1100, 2001:2006, 2100, 3001:3002, 3100, 3101),
-                                     SEG = c(rep(1L, 7), rep(2L, 7), rep(3L, 4)))
-.bbis_flipped <- function(d) d$BP %in% 1001:1006
+.bbis_sites <- function(){
+  bp <- c(1001:1006, 1101:1107, 2001:2006, 2101:2107, 3001:3006, 3107, 4001:4006, 4101, 4107)
+  data.table(CHR = 1L, BP = bp, SEG = as.integer(floor(bp / 1000)))
+}
+.bbis_flipped <- function(d) d$BP %in% c(1001:1006, 2001:2006, 4001:4006)
 
-test_that("resolve_ambig_strand follows the per-segment vote at BBIS sites", {
+test_that("resolve_ambig_strand resolves BBIS ambiguous variants by the frequencies of their segment", {
   d <- .bbis_targ()
   res <- resolve_ambig_strand(d, n_flipped = NA, n_nonambig_matched = NA, flipped = .bbis_flipped(d), bbis = .bbis_sites())
   sc <- attr(res, 'strand_check')
-  # Genome-wide call ignores BBIS sites, so it stays forward despite 6 flips among 114 non-ambiguous
+  # Genome-wide call ignores BBIS sites, so it stays forward despite 18 flips among 124 non-ambiguous
   expect_equal(c(sc$n_flipped, sc$n_nonambig_matched), c(0, 100))
   expect_equal(sc$call, 'forward')
-  a <- function(bp) res[res$BP == bp]
-  expect_equal(c(a(1100)$A1, a(1100)$REF.FREQ), c('T', '0.9'))       # complemented by segment 1
-  expect_equal(a(2100)$A1, 'A')                                       # kept by segment 2
-  expect_equal(c(a(3100)$A1, a(3100)$REF.FREQ), c('T', '0.9'))       # frequency: opposite side of 0.5
-  expect_false(a(3101)$AMBIG_STRAND_OK)                               # frequency cannot decide (MAF > 0.4)
-  expect_equal(a(20000)$A1, 'A')                                      # outside BBIS: forward
-  expect_equal(sum(!res$AMBIG_STRAND_OK), 1)
-  expect_equal(unlist(sc[c('n_bbis_ambig', 'n_bbis_ambig_complemented', 'n_bbis_ambig_kept', 'n_bbis_ambig_freq_complemented',
-                           'n_bbis_ambig_freq_kept', 'n_bbis_ambig_unresolved', 'n_bbis_segments_flipped', 'n_bbis_segments_forward')]),
-               c(4, 1, 1, 1, 0, 1, 1, 1), ignore_attr = TRUE)
+  a1 <- function(bp) res$A1[match(bp, res$BP)]
+  expect_true(all(a1(1101:1107) == 'T'))                              # segment 1: complemented, incl. MAF 0.48
+  expect_equal(res$REF.FREQ[res$BP == 1101], 0.9)
+  expect_true(all(a1(2101:2107) == 'A'))                              # segment 2: kept despite flipped non-ambiguous
+  expect_equal(a1(3107), 'A')                                         # segment 3: kept (no flips, too few to vote)
+  expect_equal(a1(c(4101, 4107)), c('T', 'A'))                        # segment 4: own frequency; 4107 unresolved
+  expect_equal(res$BP[!res$AMBIG_STRAND_OK], 4107)
+  expect_equal(a1(20000), 'A')                                        # outside BBIS: forward
+  expect_equal(unlist(sc[c('n_bbis_ambig', 'n_bbis_segments_ambig', 'n_bbis_segments_complemented', 'n_bbis_segments_kept',
+                           'n_bbis_ambig_complemented', 'n_bbis_ambig_kept_freq', 'n_bbis_ambig_kept_nonambig',
+                           'n_bbis_ambig_freq_complemented', 'n_bbis_ambig_freq_kept', 'n_bbis_ambig_unresolved',
+                           'n_bbis_segments_nonambig_flipped', 'n_bbis_segments_nonambig_forward')]),
+               c(17, 4, 1, 2, 7, 7, 1, 1, 0, 1, 3, 1), ignore_attr = TRUE)
 })
 
-test_that("resolve_ambig_strand leaves undecided BBIS ambiguous variants unresolved without frequency", {
+test_that("resolve_ambig_strand without frequency keeps BBIS ambiguous variants only where nothing flipped", {
   d <- .bbis_targ(); d$FREQ <- NULL
   res <- resolve_ambig_strand(d, n_flipped = NA, n_nonambig_matched = NA, flipped = .bbis_flipped(d), bbis = .bbis_sites())
-  expect_equal(res$BP[!res$AMBIG_STRAND_OK], c(3100, 3101))
-  expect_equal(res$A1[res$BP == 1100], 'T')                          # the segment vote needs no frequency
+  expect_setequal(res$BP[!res$AMBIG_STRAND_OK], c(1101:1107, 2101:2107, 4101, 4107))
+  expect_equal(res$A1[res$BP == 3107], 'A')
+  expect_true(all(res$A1[res$IUPAC %in% c('S','W')] == 'A'))          # nothing complemented
 })
 
 test_that("resolve_ambig_strand requires the strand-flip flags with BBIS sites", {

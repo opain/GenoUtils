@@ -638,7 +638,7 @@ filter_low_n<-function(targ, frac = 0.67, q = 0.9, flag = FALSE, log_file = NULL
   ok <- !is.na(targ$N) & targ$N >= thresh
   if(flag){
     targ$N_OK <- ok
-    log_add(log_file = log_file, message = paste0(sum(!ok), ' variants with N < ', frac, ' x its ', 100*q, 'th percentile (', signif(thresh, 4), ') were flagged (N_OK = FALSE) but retained.'))
+    log_add(log_file = log_file, message = paste0(sum(!ok), ' variants with N < ', frac, ' x its ', 100*q, 'th percentile (', signif(thresh, 4), ') were flagged with N_OK = FALSE rather than removed, so that analyses that need a consistent sample size across variants can exclude them.'))
     return(targ)
   }
   targ <- targ[ok,]
@@ -994,13 +994,18 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
 #' Sites inverted between GRCh37 and GRCh38 (between-builds inverted sequence, BBIS; Sheng et al.
 #' 2023, HGG Advances 4:100159) are handled separately when \code{bbis} and \code{flipped} are given.
 #' Summary statistics converted between builds without complementing alleles at these sites have
-#' them on the opposite strand to the rest of the genome: non-ambiguous variants are then flipped by
-#' \code{ref_harmonise}, but ambiguous ones are not. For each BBIS segment, the non-ambiguous
-#' variants at BBIS sites vote: if at least \code{bbis_vote} of them were strand-flipped, the
-#' ambiguous variants at BBIS sites in that segment are complemented; if at most
-#' \code{1 - bbis_vote}, they are kept as reported. Segments with fewer than \code{bbis_min_n}
-#' such variants, or with a mixed vote, fall back to reported frequency as above, or are left
-#' unresolved. The genome-wide strand call then uses only variants outside BBIS sites.
+#' them on the opposite strand to the rest of the genome. Ambiguous and non-ambiguous variants need
+#' not agree there: GWAS Catalog harmonised files, for example, complement non-palindromic variants
+#' found on the reverse strand of GRCh38 but leave palindromic ones as reported. So within each BBIS
+#' segment the ambiguous variants' own reported frequencies decide: among those with reported and
+#' reference MAF <= \code{maf_max}, if at least \code{bbis_vote} have reported and reference
+#' frequencies on opposite sides of 0.5, all ambiguous BBIS variants in the segment are
+#' complemented; if at most \code{1 - bbis_vote}, they are kept as reported. This needs at least
+#' \code{bbis_min_n} such variants. Otherwise they are kept as reported if the segment's
+#' non-ambiguous BBIS variants show no strand flip (at most \code{1 - bbis_vote} flipped, at least
+#' \code{bbis_min_n} of them), and are otherwise oriented one by one by reported frequency where
+#' possible and left unresolved where not. The genome-wide strand call uses only variants outside
+#' BBIS sites.
 #'
 #' Call after \code{ref_harmonise} and before \code{discord_maf}, so that \code{discord_maf} compares
 #' frequencies of the resolved alleles.
@@ -1014,8 +1019,8 @@ ref_harmonise<-function(targ, ref_rds, population, log_file = NULL, chr = 1:22){
 #' @param log_file An optional path to a log file where messages will be recorded.
 #' @param flipped Optional logical per row of \code{targ}, TRUE where \code{ref_harmonise} complemented the alleles (its 'strand_flip' attribute). Required with \code{bbis}.
 #' @param bbis Optional data.frame of BBIS sites with columns CHR, BP (GRCh37) and SEG (segment identifier).
-#' @param bbis_vote Minimum fraction of strand-flipped (or, for keeping as reported, not flipped) non-ambiguous BBIS variants in a segment for its ambiguous BBIS variants to follow.
-#' @param bbis_min_n Minimum number of non-ambiguous BBIS variants in a segment for the vote.
+#' @param bbis_vote Minimum fraction of a segment's frequency-informative ambiguous BBIS variants on the opposite side of 0.5 to the reference for its ambiguous BBIS variants to be complemented (at most 1 - bbis_vote to keep them); also the non-ambiguous agreement needed to keep them as reported without frequency.
+#' @param bbis_min_n Minimum number of voting variants in a segment (frequency-informative ambiguous, or non-ambiguous) for either vote.
 #'
 #' @return \code{targ} with a logical column AMBIG_STRAND_OK (TRUE for non-ambiguous variants, and for
 #'   ambiguous variants whose strand was established) and attribute 'strand_check', a list summarising
@@ -1092,33 +1097,58 @@ resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0
     n_kept <- fr$n_kept; n_flipped_freq <- fr$n_flipped; n_maf_high <- fr$n_maf_high; n_no_freq <- fr$n_no_freq
   }
 
-  # Ambiguous variants at BBIS sites: per-segment vote of the non-ambiguous variants at BBIS sites
+  # Ambiguous variants at BBIS sites, per segment. Their own reported frequencies decide when
+  # enough of them can be oriented by frequency: the non-ambiguous variants can be on a different
+  # strand (e.g. GWAS Catalog harmonised files complement non-palindromic variants found on the
+  # reverse strand of GRCh38 but leave palindromic ones as reported). Without that evidence, they
+  # are kept as reported only if the non-ambiguous BBIS variants show no strand flip.
   bbis_sum <- NULL
   if(use_bbis){
     bb <- ambig & in_bbis
     nb <- !ambig & in_bbis
-    seg_n <- tapply(rep(1L, sum(nb)), seg[nb], sum)
-    seg_frac <- tapply(flipped[nb], seg[nb], mean)
     key <- as.character(seg)
-    n_s <- as.numeric(seg_n[key]); n_s[is.na(n_s)] <- 0
-    f_s <- as.numeric(seg_frac[key])
-    voted <- bb & n_s >= bbis_min_n
-    seg_comp <- voted & f_s >= bbis_vote
-    seg_keep <- voted & f_s <= 1 - bbis_vote
-    undecided <- bb & !seg_comp & !seg_keep
+    seg_stat <- function(x, sel){
+      n <- tapply(rep(1L, sum(sel)), seg[sel], sum)
+      m <- tapply(x[sel], seg[sel], mean)
+      list(n = n, mean = m, n_row = { v <- as.numeric(n[key]); v[is.na(v)] <- 0; v }, mean_row = as.numeric(m[key]))
+    }
+    # Non-ambiguous vote: fraction strand-flipped
+    nv <- seg_stat(flipped, nb)
+    nonambig_forward <- (nv$n_row >= bbis_min_n & nv$mean_row <= 1 - bbis_vote) %in% TRUE
+    # Frequency vote among ambiguous BBIS variants with reported and reference MAF <= maf_max:
+    # fraction whose reported and reference frequencies fall on opposite sides of 0.5
+    if(freq_status == 'used'){
+      f <- targ$FREQ
+      r <- targ$REF.FREQ
+      elig <- (bb & !is.na(f) & !is.na(r) & pmin(f, 1 - f) <= maf_max & pmin(r, 1 - r) <= maf_max) %in% TRUE
+      fv <- seg_stat((f > 0.5) != (r > 0.5), elig)
+    } else {
+      fv <- list(n = integer(0), mean = numeric(0), n_row = rep(0, nrow(targ)), mean_row = rep(NA_real_, nrow(targ)))
+    }
+    freq_voted <- bb & fv$n_row >= bbis_min_n
+    seg_comp <- (freq_voted & fv$mean_row >= bbis_vote) %in% TRUE
+    seg_keep_freq <- (freq_voted & fv$mean_row <= 1 - bbis_vote) %in% TRUE
+    seg_keep_nonambig <- bb & !freq_voted & nonambig_forward
+    undecided <- bb & !seg_comp & !seg_keep_freq & !seg_keep_nonambig
     comp[seg_comp] <- TRUE
+    # Undecided: per-variant frequency rule; without directional frequency they stay unresolved
     fr <- freq_resolve(undecided)
     comp[fr$comp] <- TRUE
     ok[fr$unresolved] <- FALSE
-    seg_votes <- !is.na(seg_frac) & seg_n >= bbis_min_n
+    n_segs <- function(sel) length(unique(seg[sel]))
+    nv_seg <- !is.na(nv$mean) & nv$n >= bbis_min_n
     bbis_sum <- list(
       n_bbis_nonambig = sum(nb),
       n_bbis_nonambig_flipped = sum(flipped[nb]),
-      n_bbis_segments_flipped = sum(seg_votes & seg_frac >= bbis_vote),
-      n_bbis_segments_forward = sum(seg_votes & seg_frac <= 1 - bbis_vote),
+      n_bbis_segments_nonambig_flipped = sum(nv_seg & nv$mean >= bbis_vote),
+      n_bbis_segments_nonambig_forward = sum(nv_seg & nv$mean <= 1 - bbis_vote),
       n_bbis_ambig = sum(bb),
+      n_bbis_segments_ambig = n_segs(bb),
+      n_bbis_segments_complemented = n_segs(seg_comp),
+      n_bbis_segments_kept = n_segs(seg_keep_freq | seg_keep_nonambig),
       n_bbis_ambig_complemented = sum(seg_comp),
-      n_bbis_ambig_kept = sum(seg_keep),
+      n_bbis_ambig_kept_freq = sum(seg_keep_freq),
+      n_bbis_ambig_kept_nonambig = sum(seg_keep_nonambig),
       n_bbis_ambig_freq_kept = fr$n_kept,
       n_bbis_ambig_freq_complemented = fr$n_flipped,
       n_bbis_ambig_unresolved = sum(fr$unresolved))
@@ -1173,10 +1203,12 @@ resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0
   if(use_bbis){
     log_add(log_file = log_file, message = paste0(
       'Sites inverted between GRCh37 and GRCh38 (BBIS): ', bbis_sum$n_bbis_nonambig_flipped, ' of ', bbis_sum$n_bbis_nonambig,
-      ' non-ambiguous variants required a strand flip; ', bbis_sum$n_bbis_segments_flipped, ' segments flipped, ',
-      bbis_sum$n_bbis_segments_forward, ' on the reference strand. Of ', bbis_sum$n_bbis_ambig, ' ambiguous variants at these sites, ',
-      bbis_sum$n_bbis_ambig_complemented, ' were complemented and ', bbis_sum$n_bbis_ambig_kept, ' kept as reported by their segment, ',
-      bbis_sum$n_bbis_ambig_freq_complemented, ' complemented and ', bbis_sum$n_bbis_ambig_freq_kept, ' kept using reported allele frequency, and ',
+      ' non-ambiguous variants required a strand flip (', bbis_sum$n_bbis_segments_nonambig_flipped, ' segments flipped, ',
+      bbis_sum$n_bbis_segments_nonambig_forward, ' on the reference strand). Of ', bbis_sum$n_bbis_ambig, ' ambiguous variants at these sites (',
+      bbis_sum$n_bbis_segments_ambig, ' segments): ', bbis_sum$n_bbis_ambig_complemented, ' complemented and ', bbis_sum$n_bbis_ambig_kept_freq,
+      ' kept as reported by the reported allele frequencies of their segment; ', bbis_sum$n_bbis_ambig_kept_nonambig,
+      ' kept as reported because their segment has no strand flips and too few frequencies to vote; ',
+      bbis_sum$n_bbis_ambig_freq_complemented, ' complemented and ', bbis_sum$n_bbis_ambig_freq_kept, ' kept using their own reported allele frequency; ',
       bbis_sum$n_bbis_ambig_unresolved, ' could not be resolved.'))
   }
 
