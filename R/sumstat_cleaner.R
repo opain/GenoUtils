@@ -1046,7 +1046,9 @@ resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0
     if(is.null(flipped) || length(flipped) != nrow(targ)){
       stop('flipped must give, for each row of targ, whether ref_harmonise complemented its alleles.')
     }
-    seg <- bbis$SEG[match(paste(targ$CHR, targ$BP, sep = ':'), paste(bbis$CHR, bbis$BP, sep = ':'))]
+    # Numeric CHR:BP keys (text keys for ~10M variants cost ~1 GB)
+    pos_key <- function(chr, bp) as.numeric(as.character(chr)) * 1e10 + as.numeric(bp)
+    seg <- bbis$SEG[match(pos_key(targ$CHR, targ$BP), pos_key(bbis$CHR, bbis$BP))]
     # Genome-wide call from variants outside BBIS sites only
     n_flipped <- sum(flipped & !ambig & is.na(seg))
     n_nonambig_matched <- sum(!ambig & is.na(seg))
@@ -1106,11 +1108,15 @@ resolve_ambig_strand<-function(targ, n_flipped, n_nonambig_matched, flip_max = 0
   if(use_bbis){
     bb <- ambig & in_bbis
     nb <- !ambig & in_bbis
-    key <- as.character(seg)
+    bbis_idx <- which(in_bbis)
+    bbis_key <- as.character(seg[bbis_idx])
     seg_stat <- function(x, sel){
       n <- tapply(rep(1L, sum(sel)), seg[sel], sum)
       m <- tapply(x[sel], seg[sel], mean)
-      list(n = n, mean = m, n_row = { v <- as.numeric(n[key]); v[is.na(v)] <- 0; v }, mean_row = as.numeric(m[key]))
+      n_row <- rep(0, length(seg)); mean_row <- rep(NA_real_, length(seg))
+      v <- as.numeric(n[bbis_key]); v[is.na(v)] <- 0
+      n_row[bbis_idx] <- v; mean_row[bbis_idx] <- as.numeric(m[bbis_key])
+      list(n = n, mean = m, n_row = n_row, mean_row = mean_row)
     }
     # Non-ambiguous vote: fraction strand-flipped
     nv <- seg_stat(flipped, nb)
